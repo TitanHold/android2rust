@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Self-contained offline HTML, JSON, and Markdown audit report generator and artifact/log importer for android2rust"
 
 [dependencies]

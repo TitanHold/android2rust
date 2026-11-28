@@ -59,6 +59,80 @@ fn is_valid_dumpsys_service(raw: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/'))
 }
 
+fn is_valid_logcat_buffer(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 128 {
+        return false;
+    }
+    raw.split(',').all(|seg| {
+        matches!(
+            seg.to_ascii_lowercase().as_str(),
+            "main" | "system" | "radio" | "events" | "crash" | "default" | "all" | "kernel" | "security" | "stats"
+        )
+    })
+}
+
+fn is_valid_logcat_format(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 128 {
+        return false;
+    }
+    raw.split(',').all(|seg| {
+        matches!(
+            seg.to_ascii_lowercase().as_str(),
+            "brief"
+                | "help"
+                | "long"
+                | "process"
+                | "raw"
+                | "tag"
+                | "thread"
+                | "threadtime"
+                | "time"
+                | "color"
+                | "descriptive"
+                | "epoch"
+                | "monotonic"
+                | "nsec"
+                | "printable"
+                | "uid"
+                | "usec"
+                | "utc"
+                | "year"
+                | "zone"
+        )
+    })
+}
+
+fn is_valid_logcat_filter_spec(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 255 || raw.starts_with('-') {
+        return false;
+    }
+    let (tag, level_opt) = match raw.split_once(':') {
+        Some((t, lvl)) => (t, Some(lvl)),
+        None => (raw, None),
+    };
+    let tag_ok = tag == "*"
+        || (!tag.is_empty()
+            && !tag.starts_with('-')
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '$' | '+')));
+    let level_ok = match level_opt {
+        None => true,
+        Some(lvl) => {
+            lvl.len() == 1
+                && matches!(
+                    lvl.as_bytes()[0],
+                    b'V' | b'D' | b'I' | b'W' | b'E' | b'F' | b'S' | b'v' | b'd' | b'i' | b'w' | b'e' | b'f' | b's'
+                )
+        }
+    };
+    tag_ok && level_ok
+}
+
+fn is_safe_local_output_path(raw: &str) -> bool {
+    !raw.is_empty() && !raw.starts_with('-') && !raw.chars().any(char::is_control)
+}
+
 fn is_boot_critical_partition(part: &str) -> bool {
     matches!(
         part.to_ascii_lowercase().as_str(),
@@ -221,6 +295,30 @@ pub fn validate_job(job: &AndroidJob) -> Vec<ValidationFinding> {
                     "Use Inspect Artifact on existing .ab backups or adb pull on accessible storage.".to_string(),
                 ),
             });
+            let out_file = job.target_path.trim();
+            if !out_file.is_empty() && !is_safe_local_output_path(out_file) {
+                out.push(ValidationFinding {
+                    severity: ValidationSeverity::Error,
+                    code: "INVALID_BACKUP_OUTPUT".to_string(),
+                    message: format!(
+                        "Unsafe adb backup output path '{out_file}'; leading '-' flags and control characters are forbidden."
+                    ),
+                    suggestion: Some("Provide a local .ab output file path such as backup.ab.".to_string()),
+                });
+            }
+            for pkg in &job.backup_opts.packages {
+                let p = pkg.trim();
+                if !p.is_empty() && !is_valid_android_package_id(p) {
+                    out.push(ValidationFinding {
+                        severity: ValidationSeverity::Error,
+                        code: "INVALID_PACKAGE_ID".to_string(),
+                        message: format!(
+                            "Invalid Android package ID '{p}' in adb backup options; only dot-separated alphanumeric/underscore identifiers are permitted."
+                        ),
+                        suggestion: Some("Example: com.example.app".to_string()),
+                    });
+                }
+            }
             if !job.backup_opts.all_apps && job.backup_opts.packages.is_empty() {
                 out.push(ValidationFinding {
                     severity: ValidationSeverity::Warning,
@@ -228,6 +326,45 @@ pub fn validate_job(job: &AndroidJob) -> Vec<ValidationFinding> {
                     message: "Neither -all nor specific package IDs are specified for adb backup.".to_string(),
                     suggestion: Some("Enable '-all' or add at least one package name.".to_string()),
                 });
+            }
+        }
+        AndroidOperation::Logcat => {
+            for buf in &job.logcat_opts.buffers {
+                let b = buf.trim();
+                if !b.is_empty() && !is_valid_logcat_buffer(b) {
+                    out.push(ValidationFinding {
+                        severity: ValidationSeverity::Error,
+                        code: "INVALID_LOGCAT_OPTION".to_string(),
+                        message: format!(
+                            "Invalid or unsafe logcat buffer '{b}'; expected known Android buffers (main, system, radio, events, crash, default, all, kernel, security, stats)."
+                        ),
+                        suggestion: Some("Use standard buffers such as main, system, crash.".to_string()),
+                    });
+                }
+            }
+            let fmt = job.logcat_opts.format.trim();
+            if !fmt.is_empty() && !is_valid_logcat_format(fmt) {
+                out.push(ValidationFinding {
+                    severity: ValidationSeverity::Error,
+                    code: "INVALID_LOGCAT_OPTION".to_string(),
+                    message: format!(
+                        "Invalid or unsafe logcat format '{fmt}'; expected standard -v format/modifiers (e.g. threadtime, brief, time, long)."
+                    ),
+                    suggestion: Some("Use 'threadtime' or another standard logcat -v format.".to_string()),
+                });
+            }
+            for spec in &job.logcat_opts.filter_specs {
+                let s = spec.trim();
+                if !s.is_empty() && !is_valid_logcat_filter_spec(s) {
+                    out.push(ValidationFinding {
+                        severity: ValidationSeverity::Error,
+                        code: "INVALID_LOGCAT_FILTER".to_string(),
+                        message: format!(
+                            "Invalid or unsafe logcat filter spec '{s}'; leading '-' flags and shell metacharacters are forbidden."
+                        ),
+                        suggestion: Some("Use TAG or TAG:LEVEL syntax (e.g. ActivityManager:I, *:S).".to_string()),
+                    });
+                }
             }
         }
         AndroidOperation::FastbootFlash => {
@@ -379,12 +516,16 @@ pub fn validate_job(job: &AndroidJob) -> Vec<ValidationFinding> {
             | AndroidOperation::DisablePackage
             | AndroidOperation::EnablePackage
             | AndroidOperation::Dumpsys
+            | AndroidOperation::Logcat
+            | AndroidOperation::BackupAb
     ) && job.extra_args.iter().any(|a| !a.trim().is_empty())
     {
         out.push(ValidationFinding {
             severity: ValidationSeverity::Error,
             code: "UNSAFE_SHELL_EXTRA_ARGS".to_string(),
-            message: "Unvalidated extra_args are not permitted on structured ADB shell/package operations.".to_string(),
+            message:
+                "Unvalidated extra_args are not permitted on structured ADB shell/package/logcat/backup operations."
+                    .to_string(),
             suggestion: Some("Use structured operation options or explicit `adb shell` with confirmation.".to_string()),
         });
     }
@@ -588,5 +729,64 @@ mod tests {
                 .collect();
             assert!(errs.is_empty(), "{op:?} with '{target}' unexpectedly errored: {errs:?}");
         }
+    }
+
+    #[test]
+    fn validates_logcat_and_backup_options_and_rejects_injection() {
+        // Logcat clear_first emits DESTRUCTIVE_OP warning
+        let mut lc = AndroidJob {
+            tool: ToolFamily::Adb,
+            operation: AndroidOperation::Logcat,
+            ..Default::default()
+        };
+        lc.logcat_opts.clear_first = true;
+        lc.logcat_opts.filter_specs = vec!["ActivityManager:I".to_string(), "*:S".to_string()];
+        let lc_findings = validate_job(&lc);
+        assert!(lc_findings.iter().any(|f| f.code == "DESTRUCTIVE_OP"));
+        assert!(!lc_findings.iter().any(|f| f.severity == ValidationSeverity::Error));
+
+        // Logcat unsafe buffer, format, filter_spec flag injection, and extra_args
+        let mut bad_lc = AndroidJob {
+            tool: ToolFamily::Adb,
+            operation: AndroidOperation::Logcat,
+            extra_args: vec!["-f".to_string(), "/sdcard/out.log".to_string()],
+            ..Default::default()
+        };
+        bad_lc.logcat_opts.buffers = vec!["main; id".to_string()];
+        bad_lc.logcat_opts.format = "threadtime && id".to_string();
+        bad_lc.logcat_opts.filter_specs = vec!["-c".to_string(), "Tag:Z".to_string()];
+        let bad_lc_findings = validate_job(&bad_lc);
+        assert!(bad_lc_findings.iter().any(|f| f.code == "INVALID_LOGCAT_OPTION"));
+        assert!(bad_lc_findings.iter().any(|f| f.code == "INVALID_LOGCAT_FILTER"));
+        assert!(bad_lc_findings.iter().any(|f| f.code == "UNSAFE_SHELL_EXTRA_ARGS"));
+
+        // BackupAb unsafe output path, package injection, and extra_args
+        let mut bad_bak = AndroidJob {
+            tool: ToolFamily::Adb,
+            operation: AndroidOperation::BackupAb,
+            target_path: "-shared".to_string(),
+            extra_args: vec!["-system".to_string()],
+            ..Default::default()
+        };
+        bad_bak.backup_opts.packages = vec!["com.good.app".to_string(), "com.bad;id".to_string()];
+        let bad_bak_findings = validate_job(&bad_bak);
+        assert!(bad_bak_findings.iter().any(|f| f.code == "INVALID_BACKUP_OUTPUT"));
+        assert!(bad_bak_findings.iter().any(|f| f.code == "INVALID_PACKAGE_ID"));
+        assert!(bad_bak_findings.iter().any(|f| f.code == "UNSAFE_SHELL_EXTRA_ARGS"));
+
+        // Valid BackupAb passes with 0 errors
+        let mut ok_bak = AndroidJob {
+            tool: ToolFamily::Adb,
+            operation: AndroidOperation::BackupAb,
+            target_path: "backup.ab".to_string(),
+            ..Default::default()
+        };
+        ok_bak.backup_opts.all_apps = false;
+        ok_bak.backup_opts.packages = vec!["com.example.demo".to_string()];
+        assert!(
+            !validate_job(&ok_bak)
+                .iter()
+                .any(|f| f.severity == ValidationSeverity::Error)
+        );
     }
 }

@@ -202,34 +202,57 @@ pub(super) fn inspect_abx_bytes(
                     break;
                 };
                 attr_count += 1;
-                let elem_path = if tag_stack.is_empty() {
-                    "<root>".to_string()
-                } else {
-                    tag_stack.join("/")
-                };
-                let full_name = format!("{elem_path}@{attr_name}");
                 if opts.extract_manifest_permissions {
                     collect_permissions_from_str(&val_str, &mut permissions);
                 }
-                if timeline.len() < opts.max_entries
-                    && let Some(ms) = long_val
-                    && let Some(ts) = epoch_ms_to_rfc3339(ms)
-                {
-                    timeline.push(TimelineEvent {
-                        timestamp: ts,
-                        source: "ABX".to_string(),
-                        category: "ABX Timestamp".to_string(),
-                        target: full_name.clone(),
-                        detail: val_str.clone(),
-                    });
-                }
-                if entries.len() < opts.max_entries {
-                    entries.push(ForensicEntry {
-                        category: "ABX Attribute".to_string(),
-                        name: full_name,
-                        detail: val_str,
-                        size_bytes: None,
-                    });
+                let want_entry = entries.len() < opts.max_entries;
+                let timeline_ts = if timeline.len() < opts.max_entries {
+                    long_val.and_then(epoch_ms_to_rfc3339)
+                } else {
+                    None
+                };
+                if want_entry || timeline_ts.is_some() {
+                    let elem_path = if tag_stack.is_empty() {
+                        "<root>".to_string()
+                    } else {
+                        tag_stack.join("/")
+                    };
+                    let full_name = format!("{elem_path}@{attr_name}");
+                    match (want_entry, timeline_ts) {
+                        (true, Some(ts)) => {
+                            timeline.push(TimelineEvent {
+                                timestamp: ts,
+                                source: "ABX".to_string(),
+                                category: "ABX Timestamp".to_string(),
+                                target: full_name.clone(),
+                                detail: val_str.clone(),
+                            });
+                            entries.push(ForensicEntry {
+                                category: "ABX Attribute".to_string(),
+                                name: full_name,
+                                detail: val_str,
+                                size_bytes: None,
+                            });
+                        }
+                        (false, Some(ts)) => {
+                            timeline.push(TimelineEvent {
+                                timestamp: ts,
+                                source: "ABX".to_string(),
+                                category: "ABX Timestamp".to_string(),
+                                target: full_name,
+                                detail: val_str,
+                            });
+                        }
+                        (true, None) => {
+                            entries.push(ForensicEntry {
+                                category: "ABX Attribute".to_string(),
+                                name: full_name,
+                                detail: val_str,
+                                size_bytes: None,
+                            });
+                        }
+                        (false, None) => {}
+                    }
                 }
             }
             4..=10 => {
@@ -300,5 +323,54 @@ pub(super) fn inspect_abx_bytes(
         entries,
         warnings,
         timeline,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_interned(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        buf.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    #[test]
+    fn abx_lazy_tag_path_avoids_quadratic_joins_past_entry_cap() {
+        let mut abx = b"ABX\0".to_vec();
+        abx.push(0x00); // START_DOCUMENT
+        let long_tag = "segment_".repeat(32); // 256 bytes per level
+        abx.push(0x32); // START_TAG interned[0]
+        push_interned(&mut abx, &long_tag);
+        for _ in 0..99 {
+            abx.push(0x32);
+            abx.extend_from_slice(&0u16.to_be_bytes());
+        }
+        // Define attribute name at interned[1]
+        abx.push(0xCF); // ATTRIBUTE | TYPE_BOOLEAN_TRUE
+        push_interned(&mut abx, "flag");
+        for _ in 0..50_000 {
+            abx.push(0xCF);
+            abx.extend_from_slice(&1u16.to_be_bytes());
+        }
+        abx.push(0x01); // END_DOCUMENT
+
+        let opts = ForensicOptions {
+            max_entries: 10,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let rep = inspect_abx_bytes(Path::new("deep_attrs.abx"), &abx, String::new(), String::new(), &opts);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "ABX parse past entry cap took too long: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(rep.entries.len(), 10);
+        assert!(
+            rep.metadata
+                .contains(&("Attributes Extracted".to_string(), "50001".to_string()))
+        );
     }
 }

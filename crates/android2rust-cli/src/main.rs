@@ -119,6 +119,10 @@ pub struct McpArgs {
     /// Permit mutating MCP tools (run, report, profiles save/delete, mobile_file_search copy_out/export, wpd_delete; requires confirm_destructive=true per call)
     #[arg(long)]
     pub allow_mutating: bool,
+
+    /// Permit dry_run=true previews of mutating MCP tools while denying all live mutations (-32003); overrides --allow-mutating
+    #[arg(long)]
+    pub dry_run_only: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1089,11 +1093,7 @@ fn run_cli(cli: Cli) -> Result<i32> {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
                 return Ok(0);
             }
-            let policy = if args.allow_mutating {
-                PolicyMode::AllowMutating
-            } else {
-                PolicyMode::ReadOnlyOnly
-            };
+            let policy = PolicyMode::from_flags(args.allow_mutating, args.dry_run_only);
             android2rust_mcp::run_stdio_server_with_policy(policy).map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(0)
         }
@@ -1452,7 +1452,27 @@ mod tests {
 
         let mcp_cli = Cli::try_parse_from(["android2rust", "mcp", "--allow-mutating"]).unwrap();
         match mcp_cli.command {
-            Some(Commands::Mcp(m)) => assert!(m.allow_mutating),
+            Some(Commands::Mcp(m)) => {
+                assert!(m.allow_mutating);
+                assert!(!m.dry_run_only);
+                assert_eq!(
+                    PolicyMode::from_flags(m.allow_mutating, m.dry_run_only),
+                    PolicyMode::AllowMutating
+                );
+            }
+            other => panic!("Unexpected command: {other:?}"),
+        }
+
+        let mcp_dry = Cli::try_parse_from(["android2rust", "mcp", "--allow-mutating", "--dry-run-only"]).unwrap();
+        match mcp_dry.command {
+            Some(Commands::Mcp(m)) => {
+                assert!(m.allow_mutating);
+                assert!(m.dry_run_only);
+                assert_eq!(
+                    PolicyMode::from_flags(m.allow_mutating, m.dry_run_only),
+                    PolicyMode::DryRunOnly
+                );
+            }
             other => panic!("Unexpected command: {other:?}"),
         }
     }

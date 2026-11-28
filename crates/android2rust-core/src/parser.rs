@@ -489,7 +489,7 @@ fn parse_adb_subcommand(rest: &[String], job: &mut AndroidJob, unrecognized: &mu
                         i += 1;
                     }
                     "-d" => job.logcat_opts.dump_and_exit = true,
-                    "-c" => job.logcat_opts.clear_first = true,
+                    "-c" | "--clear" => job.logcat_opts.clear_first = true,
                     other if !other.starts_with('-') => job.logcat_opts.filter_specs.push(other.to_string()),
                     other => unrecognized.push(other.to_string()),
                 }

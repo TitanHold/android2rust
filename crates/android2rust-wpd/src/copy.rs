@@ -1,10 +1,81 @@
 use std::fs::OpenOptions;
-use std::io::BufWriter;
-use std::path::{Path, PathBuf};
+use std::io::{BufWriter, ErrorKind};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::WpdError;
 use crate::model::{CopyOutOptions, CopyOutRecord, WpdObjectEntry};
 use crate::source::MtpDeviceSource;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "aarch64", target_arch = "arm")
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x10000;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+fn apply_unix_nofollow(opts: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if UNIX_O_NOFOLLOW != 0 {
+            opts.custom_flags(UNIX_O_NOFOLLOW);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = opts;
+    }
+}
+
+fn is_symlink_loop_io_err(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if err.raw_os_error() == Some(40) {
+        return true;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    if err.raw_os_error() == Some(62) {
+        return true;
+    }
+    let _ = err;
+    false
+}
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
@@ -132,7 +203,76 @@ fn ensure_safe_parent_dir(canon_dest: &Path, target_path: &Path) -> Result<(), W
     let parent = target_path
         .parent()
         .ok_or_else(|| WpdError::PathTraversal("target path has no parent directory".to_string()))?;
-    std::fs::create_dir_all(parent)?;
+    let rel_parent = parent.strip_prefix(canon_dest).map_err(|_| {
+        WpdError::PathTraversal(format!(
+            "target parent '{}' is not inside destination '{}'",
+            parent.display(),
+            canon_dest.display()
+        ))
+    })?;
+
+    // Walk component-by-component from canon_dest, canonicalizing and checking existing
+    // ancestors BEFORE creating any missing child directory so symlinks cannot be traversed.
+    let mut cur = canon_dest.to_path_buf();
+    for comp in rel_parent.components() {
+        let seg = match comp {
+            Component::Normal(s) => s,
+            _ => {
+                return Err(WpdError::PathTraversal(format!(
+                    "non-normal path component in '{}'",
+                    rel_parent.display()
+                )));
+            }
+        };
+        let canon_cur = std::fs::canonicalize(&cur)?;
+        if !canon_cur.starts_with(canon_dest) {
+            return Err(WpdError::PathTraversal(format!(
+                "resolved ancestor '{}' escapes destination '{}'",
+                canon_cur.display(),
+                canon_dest.display()
+            )));
+        }
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(WpdError::PathTraversal(format!(
+                        "refusing to traverse symlink directory '{}'",
+                        cur.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(WpdError::PathTraversal(format!(
+                        "non-directory component '{}' blocks destination creation",
+                        cur.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(&cur) {
+                Ok(()) => {}
+                Err(ce) if ce.kind() == ErrorKind::AlreadyExists => {
+                    let meta = std::fs::symlink_metadata(&cur)?;
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(WpdError::PathTraversal(format!(
+                            "refusing to use symlink or non-directory '{}'",
+                            cur.display()
+                        )));
+                    }
+                }
+                Err(ce) => return Err(WpdError::Io(ce)),
+            },
+            Err(e) => return Err(WpdError::Io(e)),
+        }
+        let canon_next = std::fs::canonicalize(&cur)?;
+        if !canon_next.starts_with(canon_dest) {
+            return Err(WpdError::PathTraversal(format!(
+                "resolved directory '{}' escapes destination '{}'",
+                canon_next.display(),
+                canon_dest.display()
+            )));
+        }
+    }
+
     let canon_parent = std::fs::canonicalize(parent)?;
     if !canon_parent.starts_with(canon_dest) {
         return Err(WpdError::PathTraversal(format!(
@@ -154,17 +294,35 @@ fn open_unique_output_file(target_path: &Path, overwrite: bool) -> Result<(PathB
                 target_path.display()
             )));
         }
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(target_path)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        apply_unix_nofollow(&mut opts);
+        let file = opts.open(target_path).map_err(|err| {
+            if is_symlink_loop_io_err(&err) {
+                WpdError::PathTraversal(format!("refusing to follow symlink '{}'", target_path.display()))
+            } else {
+                WpdError::Io(err)
+            }
+        })?;
+        if !file.metadata()?.is_file() {
+            return Err(WpdError::PathTraversal(format!(
+                "opened destination '{}' is not a regular file",
+                target_path.display()
+            )));
+        }
         return Ok((target_path.to_path_buf(), file));
     }
 
-    match OpenOptions::new().write(true).create_new(true).open(target_path) {
+    let mut create_opts = OpenOptions::new();
+    create_opts.write(true).create_new(true);
+    apply_unix_nofollow(&mut create_opts);
+    match create_opts.open(target_path) {
         Ok(file) => Ok((target_path.to_path_buf(), file)),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(e) if is_symlink_loop_io_err(&e) => Err(WpdError::PathTraversal(format!(
+            "refusing to follow symlink '{}'",
+            target_path.display()
+        ))),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
             let stem = target_path
                 .file_stem()
@@ -178,14 +336,23 @@ fn open_unique_output_file(target_path: &Path, overwrite: bool) -> Result<(PathB
                     _ => format!("{stem} ({idx})"),
                 };
                 let cand_path = parent.join(cand_name);
-                match OpenOptions::new().write(true).create_new(true).open(&cand_path) {
+                let mut cand_opts = OpenOptions::new();
+                cand_opts.write(true).create_new(true);
+                apply_unix_nofollow(&mut cand_opts);
+                match cand_opts.open(&cand_path) {
                     Ok(f) => return Ok((cand_path, f)),
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) if is_symlink_loop_io_err(&err) => {
+                        return Err(WpdError::PathTraversal(format!(
+                            "refusing to follow symlink '{}'",
+                            cand_path.display()
+                        )));
+                    }
                     Err(err) => return Err(WpdError::Io(err)),
                 }
             }
             Err(WpdError::Io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
+                ErrorKind::AlreadyExists,
                 format!("could not allocate unique filename near '{}'", target_path.display()),
             )))
         }

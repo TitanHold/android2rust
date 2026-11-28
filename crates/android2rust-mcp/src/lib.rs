@@ -2,9 +2,9 @@
 
 use android2rust_core::{
     AndroidJob, AndroidOperation, CaseMetadata, ForensicOptions, ProfileStore, ScheduleCadence, ScheduleSpec,
-    ToolFamily, ValidationSeverity, build_args, build_batch_script, build_powershell_script, build_schtasks_command,
-    build_shell_script, builtin_presets, decode_status_code, find_preset, format_command_line, inspect_artifact,
-    parse_command_line, parse_recipe, serialize_recipe, validate_job,
+    ToolFamily, ValidationSeverity, build_args, build_batch_script, build_powershell_script, build_shell_script,
+    builtin_presets, decode_status_code, find_preset, format_command_line, inspect_artifact, parse_command_line,
+    parse_recipe, serialize_recipe, try_build_schtasks_command, validate_job,
 };
 use android2rust_report::{ReportFormat, parse_log_file_with_options, write_report, write_timeline};
 use android2rust_runner::{CancelToken, detect_environment, run_job_blocking};
@@ -668,27 +668,30 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             let bat = include_scripts.then(|| build_batch_script(&job));
             let ps1 = include_scripts.then(|| build_powershell_script(&job));
             let sh = include_scripts.then(|| build_shell_script(&job));
-            let schtasks = args["task_name"].as_str().map(|tn| {
-                let cadence = match args["cadence"]
-                    .as_str()
-                    .unwrap_or("daily")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "weekly" => ScheduleCadence::Weekly,
-                    "hourly" => ScheduleCadence::Hourly,
-                    "onstart" => ScheduleCadence::OnStart,
-                    "onlogon" => ScheduleCadence::OnLogon,
-                    _ => ScheduleCadence::Daily,
-                };
-                let spec = ScheduleSpec {
-                    cadence,
-                    start_time: args["start_time"].as_str().unwrap_or("02:00").to_string(),
-                    days: None,
-                    run_highest: true,
-                };
-                build_schtasks_command(tn, &cmd, &spec)
-            });
+            let schtasks = match args["task_name"].as_str() {
+                Some(tn) => {
+                    let cadence = match args["cadence"]
+                        .as_str()
+                        .unwrap_or("daily")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "weekly" => ScheduleCadence::Weekly,
+                        "hourly" => ScheduleCadence::Hourly,
+                        "onstart" => ScheduleCadence::OnStart,
+                        "onlogon" => ScheduleCadence::OnLogon,
+                        _ => ScheduleCadence::Daily,
+                    };
+                    let spec = ScheduleSpec {
+                        cadence,
+                        start_time: args["start_time"].as_str().unwrap_or("02:00").to_string(),
+                        days: args["days"].as_str().map(str::to_string),
+                        run_highest: true,
+                    };
+                    Some(try_build_schtasks_command(tn, &cmd, &spec)?)
+                }
+                None => None,
+            };
 
             Ok(json!({
                 "binary": bin,
@@ -1741,5 +1744,115 @@ mod tests {
         assert_eq!(inj_resp["result"]["isError"], true);
         let err_txt = inj_resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(err_txt.contains("INVALID_PACKAGE_ID"), "got: {err_txt}");
+
+        // 5. P1-33: Logcat -c and arbitrary Shell are flagged destructive; unsafe Logcat/BackupAb options rejected
+        let logcat_clear_build = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 115,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_build_command",
+                "arguments": { "command": "adb logcat -c" }
+            }
+        }))
+        .unwrap();
+        let lc_val: Value =
+            serde_json::from_str(logcat_clear_build["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(lc_val["destructive"], true);
+
+        let shell_arb_build = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 116,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_build_command",
+                "arguments": { "op": "shell", "target": "rm -f /sdcard/file.txt" }
+            }
+        }))
+        .unwrap();
+        let sh_val: Value =
+            serde_json::from_str(shell_arb_build["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sh_val["destructive"], true);
+
+        // Logcat filter flag injection blocked by validation even under AllowMutating + confirm_destructive=true
+        let bad_logcat_run = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 117,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_run",
+                    "arguments": {
+                        "job": {
+                            "name": "Bad Logcat",
+                            "description": "",
+                            "tool": "Adb",
+                            "operation": "Logcat",
+                            "serial": "",
+                            "transport": "Auto",
+                            "source_path": "",
+                            "target_path": "",
+                            "reboot_target": "System",
+                            "package_opts": {
+                                "third_party_only": false, "system_only": false, "show_apk_path": false,
+                                "show_installer": false, "show_uid": false, "reinstall": false,
+                                "allow_downgrade": false, "grant_permissions": false, "keep_data": false,
+                                "user_id": null
+                            },
+                            "transfer_opts": { "preserve_timestamps": false, "sync_only_newer": false, "compression": null },
+                            "logcat_opts": {
+                                "buffers": ["main; id"],
+                                "dump_and_exit": true,
+                                "clear_first": false,
+                                "format": "threadtime",
+                                "filter_specs": [],
+                                "max_lines": 100
+                            },
+                            "backup_opts": {
+                                "include_apk": false, "include_obb": false, "include_shared": false,
+                                "all_apps": false, "include_system": false, "packages": []
+                            },
+                            "fastboot_opts": {
+                                "partition": "", "slot": null, "skip_reboot": false,
+                                "wipe_userdata": false, "disable_verity": false, "disable_verification": false
+                            },
+                            "forensic_opts": {
+                                "compute_sha256": true, "extract_manifest_permissions": true,
+                                "inspect_sqlite_tables": true, "inspect_ab_tar_entries": true,
+                                "max_entries": 2000, "case_meta": {}
+                            },
+                            "dry_run": false,
+                            "extra_args": []
+                        },
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(bad_logcat_run["result"]["isError"], true);
+        assert!(
+            bad_logcat_run["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("INVALID_LOGCAT_OPTION")
+        );
+
+        // Arbitrary shell command without confirm_destructive returns -32003 under AllowMutating
+        let shell_unconfirmed = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 118,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_run",
+                    "arguments": { "op": "shell", "target": "settings put global test 1" }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(shell_unconfirmed["error"]["code"], -32003);
     }
 }

@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Native zero-GPU Win32 desktop management & Android forensics console built on WinSafe"
 
 [[bin]]

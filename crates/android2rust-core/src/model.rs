@@ -453,6 +453,138 @@ impl Default for AndroidJob {
     }
 }
 
+fn is_logcat_clear_arg(raw: &str) -> bool {
+    let t = raw.trim();
+    if t == "-c" || t == "--clear" {
+        return true;
+    }
+    if let Some(short_flags) = t.strip_prefix('-')
+        && !short_flags.starts_with('-')
+        && !short_flags.is_empty()
+        && short_flags
+            .chars()
+            .all(|c| matches!(c, 'c' | 'd' | 'g' | 'L' | 's' | 'S' | 'V'))
+    {
+        return short_flags.contains('c');
+    }
+    false
+}
+
+fn has_unsafe_shell_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|'
+                | '&'
+                | '>'
+                | '<'
+                | '$'
+                | '`'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '*'
+                | '?'
+                | '~'
+                | '!'
+                | '#'
+                | '\''
+                | '"'
+                | '\\'
+                | '\n'
+                | '\r'
+                | '\0'
+        ) || (c.is_control() && c != '\t')
+    })
+}
+
+fn is_safe_shell_arg_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '=' | '@' | '+'))
+}
+
+fn is_safe_device_path(s: &str) -> bool {
+    s.starts_with('/') && !s.contains("..") && is_safe_shell_arg_token(s)
+}
+
+/// Returns `true` ONLY when an `adb shell` command strictly matches a pure read-only
+/// inspection allowlist (`getprop`, `pm list`, `dumpsys`, `uname`, `id`, `df`, `uptime`, `ls`)
+/// with zero shell metacharacters, redirections, command substitutions, or unsafe flags.
+pub fn is_safe_readonly_adb_shell(command: &str, extra_args: &[String]) -> bool {
+    if has_unsafe_shell_chars(command) || extra_args.iter().any(|a| has_unsafe_shell_chars(a)) {
+        return false;
+    }
+    let mut tokens: Vec<&str> = command.split_ascii_whitespace().collect();
+    for extra in extra_args {
+        tokens.extend(extra.split_ascii_whitespace());
+    }
+    if tokens.is_empty() || !tokens.iter().all(|t| is_safe_shell_arg_token(t)) {
+        return false;
+    }
+
+    match tokens.as_slice() {
+        ["getprop"] => true,
+        ["getprop", prop] => !prop.starts_with('-'),
+        ["pm", "list", sub, rest @ ..]
+            if matches!(
+                *sub,
+                "packages"
+                    | "features"
+                    | "instrumentation"
+                    | "libraries"
+                    | "permissions"
+                    | "permission-groups"
+                    | "users"
+            ) =>
+        {
+            let mut idx = 0usize;
+            let mut saw_filter = false;
+            while idx < rest.len() {
+                let tok = rest[idx];
+                if matches!(tok, "-3" | "-s" | "-f" | "-i" | "-U" | "-d" | "-e" | "-u") {
+                    idx += 1;
+                } else if tok == "--user" {
+                    let Some(uid) = rest.get(idx + 1) else {
+                        return false;
+                    };
+                    if uid.is_empty() || !uid.chars().all(|c| c.is_ascii_digit()) {
+                        return false;
+                    }
+                    idx += 2;
+                } else if !tok.starts_with('-') && !saw_filter {
+                    saw_filter = true;
+                    idx += 1;
+                } else {
+                    return false;
+                }
+            }
+            true
+        }
+        ["dumpsys"] | ["dumpsys", "-l"] => true,
+        ["dumpsys", service] => !service.starts_with('-'),
+        ["uname"] => true,
+        ["uname", flag] => matches!(*flag, "-a" | "-s" | "-n" | "-r" | "-v" | "-m" | "-p" | "-i" | "-o"),
+        ["id"] => true,
+        ["id", flag] => matches!(*flag, "-u" | "-g" | "-G" | "-n" | "-Z"),
+        ["df", rest @ ..] => rest
+            .iter()
+            .all(|a| matches!(*a, "-h" | "-k" | "-m") || is_safe_device_path(a)),
+        ["uptime"] => true,
+        ["ls", rest @ ..] => rest.iter().all(|a| {
+            matches!(
+                *a,
+                "-l" | "-a" | "-la" | "-al" | "-lh" | "-1" | "-d" | "-R" | "-t" | "-A" | "-h"
+            ) || is_safe_device_path(a)
+        }),
+        _ => false,
+    }
+}
+
 impl AndroidJob {
     pub fn with_dry_run(&self) -> Self {
         let mut copy = self.clone();
@@ -499,31 +631,15 @@ impl AndroidJob {
             AndroidOperation::UninstallPackage if !self.package_opts.keep_data => {
                 reasons.push("adb uninstall (removes package & app data)".to_string());
             }
-            AndroidOperation::Shell => {
-                let mut combined = self.target_path.to_ascii_lowercase();
-                for extra in &self.extra_args {
-                    if !extra.trim().is_empty() {
-                        combined.push(' ');
-                        combined.push_str(&extra.to_ascii_lowercase());
-                    }
-                }
-                for pat in [
-                    "rm -rf",
-                    "rm -fr",
-                    "rm -r ",
-                    "dd ",
-                    "pm clear",
-                    "pm uninstall",
-                    "cmd package uninstall",
-                    "wipe",
-                    "format ",
-                    "flash_image",
-                ] {
-                    if combined.contains(pat) {
-                        reasons.push(format!("adb shell contains destructive token '{pat}'"));
-                        break;
-                    }
-                }
+            AndroidOperation::Logcat
+                if self.logcat_opts.clear_first
+                    || self.extra_args.iter().any(|a| is_logcat_clear_arg(a))
+                    || self.logcat_opts.filter_specs.iter().any(|a| is_logcat_clear_arg(a)) =>
+            {
+                reasons.push("adb logcat -c (clears device log buffers)".to_string());
+            }
+            AndroidOperation::Shell if !is_safe_readonly_adb_shell(&self.target_path, &self.extra_args) => {
+                reasons.push("adb shell (arbitrary shell command outside strict read-only allowlist)".to_string());
             }
             _ => {}
         }
@@ -575,6 +691,79 @@ mod tests {
         job.target_path.clear();
         job.fastboot_opts.wipe_userdata = true;
         assert!(!job.is_destructive());
+    }
+
+    #[test]
+    fn enforces_logcat_clear_and_shell_readonly_allowlist() {
+        // Logcat clear_first / -c / --clear are destructive; normal logcat dump is non-destructive
+        let mut lc = AndroidJob {
+            operation: AndroidOperation::Logcat,
+            tool: ToolFamily::Adb,
+            ..Default::default()
+        };
+        assert!(!lc.is_destructive());
+        lc.logcat_opts.clear_first = true;
+        assert!(lc.is_destructive());
+        assert!(lc.destructive_reasons()[0].contains("logcat -c"));
+
+        lc.logcat_opts.clear_first = false;
+        lc.extra_args = vec!["-c".to_string()];
+        assert!(lc.is_destructive());
+        lc.extra_args = vec!["--clear".to_string()];
+        assert!(lc.is_destructive());
+
+        // Safe read-only ADB shell allowlist
+        for safe_cmd in [
+            "getprop",
+            "getprop ro.build.version.release",
+            "pm list packages -3 --user 0",
+            "dumpsys",
+            "dumpsys battery",
+            "uname -a",
+            "id",
+            "df -h /sdcard",
+            "uptime",
+            "ls -la /sdcard/Download",
+        ] {
+            let shell = AndroidJob {
+                operation: AndroidOperation::Shell,
+                tool: ToolFamily::Adb,
+                target_path: safe_cmd.to_string(),
+                ..Default::default()
+            };
+            assert!(
+                !shell.is_destructive(),
+                "allowlisted read-only shell command should not be destructive: {safe_cmd}"
+            );
+        }
+
+        // Arbitrary or metacharacter-bearing ADB shell commands fail closed as destructive
+        for unsafe_cmd in [
+            "",
+            "rm -f /sdcard/secret.txt",
+            "settings put global adb_enabled 0",
+            "dumpsys batterystats --reset",
+            "sh -c 'id'",
+            "id; uname",
+            "id | cat",
+            "getprop ro.build.id && reboot",
+            "ls /sdcard > /sdcard/out.txt",
+            "getprop $(whoami)",
+            "getprop `id`",
+            "id\nrm -rf /sdcard",
+            "ls /sdcard/..",
+        ] {
+            let shell = AndroidJob {
+                operation: AndroidOperation::Shell,
+                tool: ToolFamily::Adb,
+                target_path: unsafe_cmd.to_string(),
+                ..Default::default()
+            };
+            assert!(
+                shell.is_destructive(),
+                "non-allowlisted shell command must be treated as destructive: {unsafe_cmd:?}"
+            );
+        }
     }
 
     #[test]

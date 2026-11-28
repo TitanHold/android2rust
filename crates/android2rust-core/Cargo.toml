@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Core job schema, ADB/Fastboot command builder & parser, validator, status decoder, pure-Rust APK/.ab/SQLite forensics, presets, and profile store for android2rust"
 
 [dependencies]

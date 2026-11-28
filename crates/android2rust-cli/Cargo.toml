@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Unified CLI orchestrator for android2rust (presets, build, parse, decode, inspect, dry-run, run, profile, report, env, mcp, gui)"
 
 [[bin]]

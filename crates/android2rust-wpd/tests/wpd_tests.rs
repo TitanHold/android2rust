@@ -521,3 +521,54 @@ fn regex_escapes_windows_globs_and_path_prefix_segment_boundaries() {
     };
     assert!(q_prefix_folder.matches(&dcim_folder).unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn copy_out_refuses_symlink_parent_before_mkdir_and_symlink_target_on_overwrite() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let dest = tmp.path().join("dest");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&dest).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    // 1. Symlink parent dir inside dest pointing outside must be rejected BEFORE creating subdirs
+    symlink(&outside, dest.join("DCIM")).unwrap();
+    let mock = MockWpdSource::new().with_device(WpdDeviceInfo {
+        id: "d1".to_string(),
+        friendly_name: "Pixel".to_string(),
+        ..Default::default()
+    });
+    let nested = make_mock_entry(
+        "d1",
+        "Pixel",
+        "Internal",
+        "o-nested",
+        "/DCIM/Camera/Sub/photo.jpg",
+        5,
+        "image/jpeg",
+    );
+    mock.add_entry(nested.clone(), b"12345".to_vec());
+    let err = copy_out(&mock, &[nested], &dest, &CopyOutOptions::default()).unwrap_err();
+    assert!(matches!(err, WpdError::PathTraversal(_)), "got: {err:?}");
+    assert!(
+        !outside.join("Camera").exists(),
+        "symlink parent traversal must never create directories outside root"
+    );
+
+    // 2. Symlink destination file must not be overwritten even when overwrite=true
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, b"untouched").unwrap();
+    symlink(&secret, dest.join("escape.txt")).unwrap();
+    let leaf = make_mock_entry("d1", "Pixel", "Internal", "o-leaf", "/escape.txt", 4, "text/plain");
+    mock.add_entry(leaf.clone(), b"EVIL".to_vec());
+    let ow_opts = CopyOutOptions {
+        preserve_tree: false,
+        overwrite: true,
+        max_copy_bytes: None,
+    };
+    let err2 = copy_out(&mock, &[leaf], &dest, &ow_opts).unwrap_err();
+    assert!(matches!(err2, WpdError::PathTraversal(_)), "got: {err2:?}");
+    assert_eq!(fs::read(&secret).unwrap(), b"untouched");
+}

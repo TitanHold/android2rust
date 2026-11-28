@@ -14,14 +14,15 @@ pub mod validation;
 
 pub use command::{
     ScheduleCadence, ScheduleSpec, build_args, build_batch_script, build_powershell_script, build_schtasks_command,
-    build_shell_script, format_command_line, quote_posix_arg, quote_windows_arg,
+    build_shell_script, format_command_line, is_valid_schtasks_days, is_valid_schtasks_time, quote_posix_arg,
+    quote_windows_arg, try_build_schtasks_command,
 };
 pub use forensics::{ArtifactKind, ForensicEntry, ForensicReport, TimelineEvent, inspect_artifact};
 pub use format::{encode_hex_lower, format_bytes, format_duration};
 pub use logging::init_logging;
 pub use model::{
     AndroidJob, AndroidOperation, BackupOptions, CaseMetadata, FastbootOptions, ForensicOptions, LogcatOptions,
-    PackageOptions, RebootTarget, ToolFamily, TransferOptions, TransportMode,
+    PackageOptions, RebootTarget, ToolFamily, TransferOptions, TransportMode, is_safe_readonly_adb_shell,
 };
 pub use parser::{ParseResult, parse_command_line, tokenize_windows_cmdline};
 pub use presets::{JobPreset, builtin_presets, find_preset};

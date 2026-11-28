@@ -161,4 +161,48 @@ fn mcp_cli_enforces_readonly_default_and_supports_allow_mutating() {
             .unwrap()
             .contains("confirm_destructive=true")
     );
+
+    // --dry-run-only (even alongside --allow-mutating) denies live calls (-32003) and allows dry_run=true preview
+    let mut dro_live = bin()
+        .args(["mcp", "--allow-mutating", "--dry-run-only"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    dro_live
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all((req.to_string() + "\n").as_bytes())
+        .unwrap();
+    drop(dro_live.stdin.take());
+    let dro_live_out = dro_live.wait_with_output().expect("wait");
+    let dro_live_val: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&dro_live_out.stdout).trim()).expect("valid JSON-RPC");
+    assert_eq!(dro_live_val["error"]["code"], -32003);
+    assert!(
+        dro_live_val["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DryRunOnly")
+    );
+
+    let dry_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"android2rust_run","arguments":{"op":"devices","dry_run":true}}}"#;
+    let mut dro_preview = bin()
+        .args(["mcp", "--dry-run-only"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    dro_preview
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all((dry_req.to_string() + "\n").as_bytes())
+        .unwrap();
+    drop(dro_preview.stdin.take());
+    let dro_preview_out = dro_preview.wait_with_output().expect("wait");
+    let dro_preview_val: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&dro_preview_out.stdout).trim()).expect("valid JSON-RPC");
+    assert_eq!(dro_preview_val["result"]["isError"], false);
 }
