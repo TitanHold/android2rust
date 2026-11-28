@@ -297,10 +297,23 @@ pub fn build_args(job: &AndroidJob) -> (String, Vec<String>) {
         }
     }
 
+    let is_structured_adb_shell = matches!(
+        job.operation,
+        AndroidOperation::DeviceProps
+            | AndroidOperation::Packages
+            | AndroidOperation::UninstallPackage
+            | AndroidOperation::DisablePackage
+            | AndroidOperation::EnablePackage
+            | AndroidOperation::Dumpsys
+    );
     for extra in &job.extra_args {
         let t = extra.trim();
         if !t.is_empty() {
-            args.push(t.to_string());
+            if is_structured_adb_shell {
+                args.push(quote_posix_arg(t));
+            } else {
+                args.push(t.to_string());
+            }
         }
     }
 
@@ -317,7 +330,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
             args.push("shell".to_string());
             args.push("getprop".to_string());
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::Packages => {
@@ -344,7 +357,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
                 args.push(u.to_string());
             }
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::InstallApk => {
@@ -376,7 +389,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
                 args.push(u.to_string());
             }
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::DisablePackage => {
@@ -386,7 +399,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
             args.push("--user".to_string());
             args.push(job.package_opts.user_id.unwrap_or(0).to_string());
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::EnablePackage => {
@@ -398,7 +411,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
                 args.push(u.to_string());
             }
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::Pull => {
@@ -520,7 +533,7 @@ fn build_adb_subargs(job: &AndroidJob, args: &mut Vec<String>) {
             args.push("shell".to_string());
             args.push("dumpsys".to_string());
             if !job.target_path.trim().is_empty() {
-                args.push(job.target_path.trim().to_string());
+                args.push(quote_posix_arg(job.target_path.trim()));
             }
         }
         AndroidOperation::Shell => {
@@ -874,6 +887,65 @@ mod tests {
         assert_eq!(
             format_command_line(&enable),
             "adb shell pm enable --user 10 com.example.demo"
+        );
+
+        // Remote ADB shell arguments containing shell metacharacters must be POSIX-quoted
+        let injected = AndroidJob {
+            operation: AndroidOperation::DisablePackage,
+            tool: ToolFamily::Adb,
+            target_path: "com.foo; rm -rf /sdcard/*".to_string(),
+            extra_args: vec!["; id".to_string()],
+            ..Default::default()
+        };
+        let (_, inj_args) = build_args(&injected);
+        assert_eq!(inj_args[5], "'com.foo; rm -rf /sdcard/*'");
+        assert_eq!(inj_args[6], "'; id'");
+
+        // Verify POSIX quoting across DeviceProps, Packages, EnablePackage, Dumpsys, UninstallPackage
+        for (op, payload, expected_quoted) in [
+            (
+                AndroidOperation::DeviceProps,
+                "ro.build.id $(id)",
+                "'ro.build.id $(id)'",
+            ),
+            (AndroidOperation::Packages, "com.foo`id`", "'com.foo`id`'"),
+            (
+                AndroidOperation::EnablePackage,
+                "com.foo'bar;id",
+                "'com.foo'\"'\"'bar;id'",
+            ),
+            (AndroidOperation::Dumpsys, "battery && id", "'battery && id'"),
+            (
+                AndroidOperation::UninstallPackage,
+                "com.foo; rm -rf /",
+                "'com.foo; rm -rf /'",
+            ),
+        ] {
+            let job = AndroidJob {
+                operation: op,
+                tool: ToolFamily::Adb,
+                target_path: payload.to_string(),
+                extra_args: vec!["&& whoami".to_string()],
+                ..Default::default()
+            };
+            let (_, argv) = build_args(&job);
+            assert!(
+                argv.contains(&expected_quoted.to_string()),
+                "{op:?} args missing quoted payload: {argv:?}"
+            );
+            assert_eq!(argv.last().map(String::as_str), Some("'&& whoami'"));
+        }
+
+        // Clean package ID on UninstallPackage remains unquoted
+        let clean_uninstall = AndroidJob {
+            operation: AndroidOperation::UninstallPackage,
+            tool: ToolFamily::Adb,
+            target_path: "com.example.clean_app".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_command_line(&clean_uninstall),
+            "adb uninstall com.example.clean_app"
         );
     }
 }

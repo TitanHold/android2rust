@@ -114,8 +114,8 @@ fn get_legacy_tools_manifest() -> Value {
         },
         {
             "name": "android2rust_profiles",
-            "description": "Manage saved persistent Android2Rust job profiles (list, get, save, delete).",
-            "annotations": { "readOnlyHint": true, "destructiveHint": false },
+            "description": "Manage saved persistent Android2Rust job profiles (list, get, save, delete). Mutating actions (save, delete) require AllowMutating policy and confirm_destructive=true.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -123,7 +123,9 @@ fn get_legacy_tools_manifest() -> Value {
                     "name": { "type": "string", "description": "Profile name or ID" },
                     "description": { "type": "string", "description": "Profile description for save" },
                     "job": { "type": "object", "description": "AndroidJob JSON object for save" },
-                    "store_dir": { "type": "string", "description": "Optional custom profile storage directory" }
+                    "store_dir": { "type": "string", "description": "Optional custom profile storage directory" },
+                    "dry_run": { "type": "boolean", "description": "Preview mutating profile action without modifying disk" },
+                    "confirm_destructive": { "type": "boolean", "description": "Must be true for save/delete under AllowMutating policy" }
                 },
                 "required": ["action"]
             }
@@ -169,7 +171,7 @@ fn get_legacy_tools_manifest() -> Value {
         },
         {
             "name": "android2rust_run",
-            "description": "Execute an ADB, Fastboot, or forensic job. Refuses destructive operations (flash, erase, format, unlock, uninstall, restore) unless confirm_destructive is true.",
+            "description": "Execute an ADB, Fastboot, or forensic job. Mutating tool: requires AllowMutating policy and confirm_destructive=true (or dry_run=true preview).",
             "annotations": { "readOnlyHint": false, "destructiveHint": true },
             "inputSchema": {
                 "type": "object",
@@ -186,14 +188,15 @@ fn get_legacy_tools_manifest() -> Value {
                     "case_id": { "type": "string", "description": "Optional case identifier for chain-of-custody metadata" },
                     "evidence_id": { "type": "string", "description": "Optional evidence/exhibit identifier" },
                     "examiner": { "type": "string", "description": "Optional examiner name" },
-                    "confirm_destructive": { "type": "boolean", "description": "Explicitly confirm destructive ADB/Fastboot execution" }
+                    "dry_run": { "type": "boolean", "description": "Preview command plan without live execution" },
+                    "confirm_destructive": { "type": "boolean", "description": "Explicitly confirm live/destructive ADB/Fastboot execution under AllowMutating policy" }
                 }
             }
         },
         {
             "name": "android2rust_report",
-            "description": "Generate an air-gapped offline HTML, JSON, Markdown, or timeline audit report from an artifact, log file, or dry-run job.",
-            "annotations": { "readOnlyHint": true, "destructiveHint": false },
+            "description": "Generate an air-gapped offline HTML, JSON, Markdown, or timeline audit report on disk from an artifact, log file, or dry-run job. Requires AllowMutating policy and confirm_destructive=true.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -207,7 +210,9 @@ fn get_legacy_tools_manifest() -> Value {
                     "examiner": { "type": "string", "description": "Optional examiner name" },
                     "job": { "type": "object", "description": "Optional job to dry-run if log_path is omitted" },
                     "source": { "type": "string" },
-                    "target": { "type": "string" }
+                    "target": { "type": "string" },
+                    "dry_run": { "type": "boolean", "description": "Preview report plan without writing files" },
+                    "confirm_destructive": { "type": "boolean", "description": "Must be true to write report files under AllowMutating policy" }
                 },
                 "required": ["output"]
             }
@@ -218,7 +223,7 @@ fn get_legacy_tools_manifest() -> Value {
 pub fn build_wpd_registry(policy: PolicyMode) -> McpServerRegistry {
     let mut reg = McpServerRegistry::new(policy).with_server_info(SERVER_NAME, SERVER_VERSION);
     reg.register_action(Arc::new(WpdDevicesAction));
-    reg.register_action(Arc::new(MobileFileSearchAction));
+    reg.register_action(Arc::new(MobileFileSearchAction { policy }));
     reg.register_action(Arc::new(WpdDeleteAction));
     reg
 }
@@ -283,7 +288,9 @@ impl ActionCommand for WpdDevicesAction {
     }
 }
 
-struct MobileFileSearchAction;
+struct MobileFileSearchAction {
+    policy: PolicyMode,
+}
 
 impl ActionCommand for MobileFileSearchAction {
     fn command_id(&self) -> &'static str {
@@ -327,12 +334,46 @@ impl ActionCommand for MobileFileSearchAction {
                 "sort": { "type": "string", "description": "Optional tabular query sort spec (e.g. 'size_bytes desc')" },
                 "columns": { "type": "array", "items": { "type": "string" } },
                 "offset": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1 }
+                "limit": { "type": "integer", "minimum": 1 },
+                "confirm_destructive": { "type": "boolean", "description": "Must be true when copy_out_dir or export_path is specified under AllowMutating policy", "default": false }
             }
         })
     }
 
     fn execute(&self, args: &Value, dry_run: bool) -> Result<Value, McpToolError> {
+        let wants_copy_out = args["copy_out_dir"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let wants_export = args["export_path"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if wants_copy_out || wants_export {
+            match self.policy {
+                PolicyMode::ReadOnlyOnly => {
+                    return Err(McpToolError::PolicyDenied(
+                        "SAFETY REFUSAL: copy_out_dir/export_path write files to disk and are denied under ReadOnlyOnly policy".to_string(),
+                    ));
+                }
+                PolicyMode::DryRunOnly => {
+                    if !dry_run {
+                        return Err(McpToolError::PolicyDenied(
+                            "SAFETY REFUSAL: copy_out_dir/export_path require dry_run=true under DryRunOnly policy"
+                                .to_string(),
+                        ));
+                    }
+                }
+                PolicyMode::AllowMutating => {
+                    if !dry_run && !args["confirm_destructive"].as_bool().unwrap_or(false) {
+                        return Err(McpToolError::PolicyDenied(
+                            "SAFETY REFUSAL: copy_out_dir/export_path require confirm_destructive=true under AllowMutating policy".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+
         let query = MobileFileQuery {
             device_filter: args["device"].as_str().map(str::to_string),
             storage_filter: args["storage"].as_str().map(str::to_string),
@@ -786,7 +827,7 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 ));
             }
             let confirm_destructive = args["confirm_destructive"].as_bool().unwrap_or(false);
-            if job.is_destructive() && !confirm_destructive {
+            if !job.dry_run && job.is_destructive() && !confirm_destructive {
                 let reasons = job.destructive_reasons().join(", ");
                 return Err(format!(
                     "SAFETY REFUSAL: Job includes destructive operation(s) ({reasons}). Re-run with android2rust_dry_run first or set confirm_destructive=true."
@@ -877,6 +918,51 @@ fn merge_forensic_args(job: &mut AndroidJob, args: &Value) {
         .or_else(|| std::env::var("ANDROID2RUST_AB_PASSWORD").ok().filter(|s| !s.is_empty()))
     {
         job.forensic_opts.ab_password = Some(pw);
+    }
+}
+
+fn enforce_legacy_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> Result<(), Value> {
+    let is_mutating_call = match tool_name {
+        "android2rust_run" | "android2rust_report" => true,
+        "android2rust_profiles" => matches!(args["action"].as_str(), Some("save" | "delete")),
+        _ => false,
+    };
+    if !is_mutating_call {
+        return Ok(());
+    }
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    match policy {
+        PolicyMode::ReadOnlyOnly => Err(json!({
+            "code": -32003,
+            "message": format!("SAFETY REFUSAL: tool '{tool_name}' is mutating and blocked under ReadOnlyOnly policy")
+        })),
+        PolicyMode::DryRunOnly => {
+            if dry_run {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires dry_run=true under DryRunOnly policy")
+                }))
+            }
+        }
+        PolicyMode::AllowMutating => {
+            if dry_run {
+                return Ok(());
+            }
+            if args
+                .get("confirm_destructive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires confirm_destructive=true under AllowMutating policy")
+                }))
+            }
+        }
     }
 }
 
@@ -974,8 +1060,36 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                 });
             }
             let default_args = json!({});
-            let args = raw_args.unwrap_or(&default_args);
-            let (text, is_err) = match call_tool(tool_name, args) {
+            let args = raw_args.filter(|v| v.is_object()).unwrap_or(&default_args);
+            if let Err(err_obj) = enforce_legacy_policy(tool_name, args, policy) {
+                return id.map(|req_id| {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": err_obj
+                    })
+                });
+            }
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            let mut exec_args = args.clone();
+            if dry_run && let Some(obj) = exec_args.as_object_mut() {
+                obj.remove("confirm_destructive");
+            }
+            let is_mutating_preview = dry_run
+                && (tool_name == "android2rust_report"
+                    || (tool_name == "android2rust_profiles"
+                        && matches!(exec_args["action"].as_str(), Some("save" | "delete"))));
+            let call_res = if is_mutating_preview {
+                Ok(json!({
+                    "dry_run": true,
+                    "tool": tool_name,
+                    "applied": false,
+                    "arguments": exec_args
+                }))
+            } else {
+                call_tool(tool_name, &exec_args)
+            };
+            let (text, is_err) = match call_res {
                 Ok(val) => (serde_json::to_string_pretty(&val).unwrap_or_default(), false),
                 Err(msg) => (msg, true),
             };
@@ -1110,8 +1224,8 @@ mod tests {
             .iter()
             .filter(|t| t["annotations"]["readOnlyHint"].as_bool() == Some(false))
             .count();
-        assert_eq!(ro_count, 11);
-        assert_eq!(mut_count, 2);
+        assert_eq!(ro_count, 9);
+        assert_eq!(mut_count, 4);
         for t in tools {
             assert!(t["annotations"]["readOnlyHint"].is_boolean());
             assert!(t["annotations"]["destructiveHint"].is_boolean());
@@ -1200,26 +1314,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!(blocked_unconfirmed["error"]["code"], -32003);
+        // ReadOnlyOnly blocks mobile_file_search disk writes (copy_out_dir / export_path) with -32003
+        let blocked_copy = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "copy_out_dir": tmp.path().join("out").display().to_string()
+                    }
+                }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(blocked_copy["error"]["code"], -32003);
+
+        // ReadOnlyOnly blocks profiles save/delete and report with -32003
+        let blocked_save = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "p1",
+                        "store_dir": tmp.path().display().to_string()
+                    }
+                }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(blocked_save["error"]["code"], -32003);
     }
 
     #[test]
     fn mcp_blocks_destructive_run_without_explicit_confirmation() {
-        let resp = handle_jsonrpc_request(&json!({
+        // Default ReadOnlyOnly blocks android2rust_run with -32003
+        let ro_resp = handle_jsonrpc_request(&json!({
             "jsonrpc": "2.0",
-            "id": 3,
+            "id": 30,
             "method": "tools/call",
             "params": {
                 "name": "android2rust_run",
                 "arguments": {
                     "preset": "fastboot-flash-image",
                     "source": "boot.img",
-                    "target": "boot"
+                    "target": "boot",
+                    "confirm_destructive": true
                 }
             }
         }))
         .unwrap();
-        assert_eq!(resp["result"]["isError"], true);
-        let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(ro_resp["error"]["code"], -32003);
+
+        // AllowMutating without confirm_destructive also blocks with -32003
+        let resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_run",
+                    "arguments": {
+                        "preset": "fastboot-flash-image",
+                        "source": "boot.img",
+                        "target": "boot"
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(resp["error"]["code"], -32003);
+        let msg = resp["error"]["message"].as_str().unwrap();
         assert!(msg.contains("confirm_destructive=true"));
     }
 
@@ -1249,23 +1423,46 @@ mod tests {
 
         let out_html = tmp.path().join("audit.html");
         let out_tl = tmp.path().join("timeline.csv");
-        let rep_resp = handle_jsonrpc_request(&json!({
+        // Under default ReadOnlyOnly, android2rust_report must be refused with -32003
+        let denied_rep = handle_jsonrpc_request(&json!({
             "jsonrpc": "2.0",
-            "id": 5,
+            "id": 50,
             "method": "tools/call",
             "params": {
                 "name": "android2rust_report",
                 "arguments": {
                     "log_path": xml.display().to_string(),
                     "output": out_html.display().to_string(),
-                    "format": "html",
-                    "timeline_output": out_tl.display().to_string(),
-                    "case_id": "CASE-MCP-1",
-                    "evidence_id": "EV-99",
-                    "examiner": "MCP-Audit"
+                    "format": "html"
                 }
             }
         }))
+        .unwrap();
+        assert_eq!(denied_rep["error"]["code"], -32003);
+        assert!(!out_html.exists());
+
+        // Under AllowMutating + confirm_destructive=true, report generation succeeds
+        let rep_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": {
+                        "log_path": xml.display().to_string(),
+                        "output": out_html.display().to_string(),
+                        "format": "html",
+                        "timeline_output": out_tl.display().to_string(),
+                        "case_id": "CASE-MCP-1",
+                        "evidence_id": "EV-99",
+                        "examiner": "MCP-Audit",
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
         .unwrap();
         assert_eq!(rep_resp["result"]["isError"], false);
         assert!(out_html.is_file());
@@ -1326,20 +1523,223 @@ mod tests {
         let dry_val: Value = serde_json::from_str(text).unwrap();
         assert_eq!(dry_val["case_meta"]["case_id"], "CASE-DRY-7");
 
-        // android2rust_report rejects invalid job lacking required target
-        let invalid_rep = handle_jsonrpc_request(&json!({
+        // android2rust_report rejects invalid job lacking required target (under AllowMutating)
+        let invalid_rep = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": {
+                        "op": "install",
+                        "output": tmp.path().join("bad.html").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(invalid_rep["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_policy_modes_and_dry_run_previews_enforce_strict_guards() {
+        let tmp = TempDir::new().unwrap();
+        let dcim = tmp.path().join("DCIM");
+        std::fs::create_dir_all(&dcim).unwrap();
+        std::fs::write(dcim.join("photo.jpg"), b"jpeg-bytes").unwrap();
+        let copy_out_dir = tmp.path().join("copied");
+        let export_csv = tmp.path().join("export.csv");
+        let report_html = tmp.path().join("report.html");
+        let profile_dir = tmp.path().join("profiles");
+
+        // 1. ReadOnlyOnly blocks every mutating action even if dry_run=true or confirm_destructive=true
+        for (id, tool, args) in [
+            (
+                101,
+                "android2rust_run",
+                json!({ "op": "devices", "dry_run": true, "confirm_destructive": true }),
+            ),
+            (
+                102,
+                "android2rust_profiles",
+                json!({ "action": "delete", "name": "p1", "store_dir": profile_dir.display().to_string(), "confirm_destructive": true }),
+            ),
+            (
+                103,
+                "android2rust_report",
+                json!({ "output": report_html.display().to_string(), "dry_run": true }),
+            ),
+            (
+                104,
+                "android2rust_mobile_file_search",
+                json!({ "source_dir": tmp.path().display().to_string(), "export_path": export_csv.display().to_string(), "dry_run": true }),
+            ),
+            (
+                105,
+                "android2rust_mobile_file_search",
+                json!({ "source_dir": tmp.path().display().to_string(), "copy_out_dir": copy_out_dir.display().to_string(), "confirm_destructive": true }),
+            ),
+            (
+                106,
+                "android2rust_wpd_delete",
+                json!({ "device_id": "d1", "object_id": "o1", "dry_run": true }),
+            ),
+        ] {
+            let resp = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }),
+                PolicyMode::ReadOnlyOnly,
+            )
+            .unwrap();
+            assert_eq!(resp["error"]["code"], -32003, "tool {tool} id={id} must return -32003");
+        }
+
+        // ReadOnlyOnly still permits profiles list
+        let list_ok = handle_jsonrpc_request(&json!({
             "jsonrpc": "2.0",
-            "id": 8,
+            "id": 107,
             "method": "tools/call",
             "params": {
-                "name": "android2rust_report",
-                "arguments": {
-                    "op": "install",
-                    "output": tmp.path().join("bad.html").display().to_string()
-                }
+                "name": "android2rust_profiles",
+                "arguments": { "action": "list", "store_dir": profile_dir.display().to_string() }
             }
         }))
         .unwrap();
-        assert_eq!(invalid_rep["result"]["isError"], true);
+        assert_eq!(list_ok["result"]["isError"], false);
+
+        // 2. DryRunOnly blocks non-dry-run mutating calls with -32003 and allows dry_run=true previews without disk writes
+        let dry_blocked = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 108,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": { "output": report_html.display().to_string() }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_blocked["error"]["code"], -32003);
+
+        // Destructive android2rust_run preview works under DryRunOnly & AllowMutating with dry_run=true and no confirm_destructive
+        for (id, policy) in [(109, PolicyMode::DryRunOnly), (110, PolicyMode::AllowMutating)] {
+            let run_preview = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "android2rust_run",
+                        "arguments": {
+                            "preset": "fastboot-flash-image",
+                            "source": "boot.img",
+                            "target": "boot",
+                            "dry_run": true
+                        }
+                    }
+                }),
+                policy,
+            )
+            .unwrap();
+            assert_eq!(run_preview["result"]["isError"], false, "resp: {run_preview}");
+            let payload: Value =
+                serde_json::from_str(run_preview["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["dry_run"], true);
+        }
+
+        // Dry-run previews on profiles save, report, mobile_file_search copy_out/export, and wpd_delete do NOT mutate disk
+        let prof_preview = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 111,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "preview_only",
+                        "store_dir": profile_dir.display().to_string(),
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(prof_preview["result"]["isError"], false);
+        assert!(!profile_dir.exists(), "dry_run profile save must not create files");
+
+        let search_preview = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 112,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "copy_out_dir": copy_out_dir.display().to_string(),
+                        "export_path": export_csv.display().to_string(),
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(search_preview["result"]["isError"], false);
+        assert!(!copy_out_dir.exists(), "dry_run copy_out_dir must not create files");
+        assert!(!export_csv.exists(), "dry_run export_path must not create files");
+
+        // 3. AllowMutating blocks mobile_file_search disk writes without confirm_destructive=true
+        let search_unconfirmed = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 113,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "export_path": export_csv.display().to_string()
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(search_unconfirmed["error"]["code"], -32003);
+        assert!(!export_csv.exists());
+
+        // 4. Remote ADB shell injection is blocked by validation even under AllowMutating + confirm_destructive=true
+        let inj_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 114,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_run",
+                    "arguments": {
+                        "op": "disable",
+                        "target": "com.foo; rm -rf /sdcard/*",
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(inj_resp["result"]["isError"], true);
+        let err_txt = inj_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(err_txt.contains("INVALID_PACKAGE_ID"), "got: {err_txt}");
     }
 }

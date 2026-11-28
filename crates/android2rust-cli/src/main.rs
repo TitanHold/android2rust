@@ -116,7 +116,7 @@ pub struct McpArgs {
     #[arg(long)]
     pub tools: bool,
 
-    /// Allow mutating WPD MCP tools (still requires confirm_destructive=true per call)
+    /// Permit mutating MCP tools (run, report, profiles save/delete, mobile_file_search copy_out/export, wpd_delete; requires confirm_destructive=true per call)
     #[arg(long)]
     pub allow_mutating: bool,
 }

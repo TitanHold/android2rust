@@ -26,7 +26,7 @@ fn main() {
                        {SERVER_NAME} [OPTIONS]\n\n\
                      OPTIONS:\n\
                        --tools              Print available MCP tools in JSON schema format and exit\n\
-                       --allow-mutating     Enable mutating WPD actions (still requires confirm_destructive=true)\n\
+                       --allow-mutating     Permit mutating tools (run, report, profiles save/delete, mobile_file_search copy_out/export, wpd_delete) with confirm_destructive=true [default: ReadOnlyOnly]\n\
                        --log-level <LEVEL>  Log level filter sent to stderr [default: warn]\n\
                        -h, --help           Print help\n\
                        -V, --version        Print version"

@@ -500,7 +500,13 @@ impl AndroidJob {
                 reasons.push("adb uninstall (removes package & app data)".to_string());
             }
             AndroidOperation::Shell => {
-                let lower = self.target_path.to_ascii_lowercase();
+                let mut combined = self.target_path.to_ascii_lowercase();
+                for extra in &self.extra_args {
+                    if !extra.trim().is_empty() {
+                        combined.push(' ');
+                        combined.push_str(&extra.to_ascii_lowercase());
+                    }
+                }
                 for pat in [
                     "rm -rf",
                     "rm -fr",
@@ -513,7 +519,7 @@ impl AndroidJob {
                     "format ",
                     "flash_image",
                 ] {
-                    if lower.contains(pat) {
+                    if combined.contains(pat) {
                         reasons.push(format!("adb shell contains destructive token '{pat}'"));
                         break;
                     }
@@ -558,6 +564,11 @@ mod tests {
         job.operation = AndroidOperation::Shell;
         job.target_path = "pm clear com.example.app".to_string();
         assert!(job.is_destructive());
+
+        job.target_path = "id".to_string();
+        job.extra_args = vec!["; rm -rf /sdcard/*".to_string()];
+        assert!(job.is_destructive());
+        job.extra_args.clear();
 
         job.operation = AndroidOperation::Devices;
         job.tool = ToolFamily::Adb;

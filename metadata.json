@@ -48,7 +48,7 @@
     },
     {
       "id": "android2rust_profiles",
-      "readOnly": true,
+      "readOnly": false,
       "summary": "Manage saved persistent Android2Rust job profiles (list, get, save, delete)."
     },
     {
@@ -68,7 +68,7 @@
     },
     {
       "id": "android2rust_report",
-      "readOnly": true,
+      "readOnly": false,
       "summary": "Generate an air-gapped offline HTML, JSON, Markdown, or timeline audit report from an artifact, log file, or dry-run job."
     },
     {
