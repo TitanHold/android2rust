@@ -118,21 +118,29 @@ android2rust mcp
 
 ## Model Context Protocol (`android2rust-mcp`)
 
-Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: ["mcp"]`) to expose **13 structured tools**:
+Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: ["mcp"]`) to expose **13 structured tools (`9` read-only + `4` mutating)**:
 
+### Policy Modes & `-32003` Safety Gating (`guap-mcp`)
+- **Default (`ReadOnlyOnly`)**: All **9 read-only tools** execute freely. Mutating tools (`android2rust_profiles` `save`/`delete`, `android2rust_run`, `android2rust_report`, `android2rust_wpd_delete`) and optional disk-writing flags (`android2rust_mobile_file_search` with `copy_out_dir`/`export_path`) are **denied with JSON-RPC error `-32003` (`SAFETY REFUSAL`)**.
+- **`--dry-run-only` (`DryRunOnly`)**: Permits `dry_run: true` previews of mutating tools while denying all live mutations (`-32003`); overrides `--allow-mutating`.
+- **`--allow-mutating` (`AllowMutating`)**: Permits mutating tools/flags only when `confirm_destructive: true` is explicitly passed (otherwise returns `-32003`).
+
+**Read-Only Tools (`9`)**:
 1. `android2rust_environment` — Host OS, `adb` / `fastboot` binary paths & SDK detection
 2. `android2rust_presets` — Built-in ADB, Fastboot, and Forensic templates
 3. `android2rust_build_command` — Validated command, `.a2r`, `.bat`, `.ps1`, `.sh`, and `schtasks` generator
 4. `android2rust_parse_command` — Command-line / `.a2r` parser + validation diagnostics
 5. `android2rust_decode_status` — Android/ADB/Fastboot status & exit-code decoder
-6. `android2rust_profiles` — Persistent profile CRUD (`list`, `get`, `save`, `delete`)
-7. `android2rust_inspect_artifact` — Pure-Rust offline `.apk` / `.ab` / `ABX` / `bugreport.zip` / `.db` / XML / log forensic inspector (with `ab_password`, `case_id`, `evidence_id`, `examiner`)
-8. `android2rust_dry_run` — Safe non-destructive pre-flight simulation (with optional `ab_password`, `case_id`, `evidence_id`, `examiner`)
-9. `android2rust_run` — Live execution (with optional `ab_password`, `case_id`, `evidence_id`, `examiner`) and strict `confirm_destructive: true` refusal guard
-10. `android2rust_report` — Validated offline HTML / JSON / Markdown / Timeline CSV & JSONL audit generator
-11. `android2rust_wpd_devices` — Enumerate connected Windows Portable Devices (WPD/MTP) & storages (`readOnlyHint: true`)
-12. `android2rust_mobile_file_search` — Search WPD/MTP devices or offline fixtures with wildcard/regex/size/date filters (`readOnlyHint: true`)
-13. `android2rust_wpd_delete` — Policy-gated WPD/MTP file deletion (`-32003` enforced unless `AllowMutating` + `confirm_destructive: true`)
+6. `android2rust_inspect_artifact` — Pure-Rust offline `.apk` / `.ab` / `ABX` / `bugreport.zip` / `.db` / XML / log forensic inspector (with `ab_password`, `case_id`, `evidence_id`, `examiner`)
+7. `android2rust_dry_run` — Safe non-destructive pre-flight simulation (with optional `ab_password`, `case_id`, `evidence_id`, `examiner`)
+8. `android2rust_wpd_devices` — Enumerate connected Windows Portable Devices (WPD/MTP) & storages (`readOnlyHint: true`)
+9. `android2rust_mobile_file_search` — Search WPD/MTP devices or offline fixtures with wildcard/regex/size/date filters (`readOnlyHint: true`; optional `copy_out_dir`/`export_path` writes require `--allow-mutating` + `confirm_destructive: true`)
+
+**Mutating Tools (`4`, `-32003` under `ReadOnlyOnly`; require `--allow-mutating` + `confirm_destructive: true`)**:
+10. `android2rust_profiles` — Persistent profile CRUD (`list`/`get` read-only; `save`/`delete` policy-gated)
+11. `android2rust_run` — Live ADB/Fastboot/forensic execution (with optional `ab_password`, `case_id`, `evidence_id`, `examiner`)
+12. `android2rust_report` — Validated offline HTML / JSON / Markdown / Timeline CSV & JSONL audit file generator
+13. `android2rust_wpd_delete` — Policy-gated WPD/MTP file deletion
 
 ---
 
