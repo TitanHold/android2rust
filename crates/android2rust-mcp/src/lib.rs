@@ -1,27 +1,33 @@
 #![forbid(unsafe_code)]
 
 use android2rust_core::{
-    AndroidJob, AndroidOperation, CaseMetadata, ForensicOptions, ProfileStore, ScheduleCadence, ScheduleSpec,
-    ToolFamily, ValidationSeverity, build_args, build_batch_script, build_powershell_script, build_shell_script,
-    builtin_presets, decode_status_code, find_preset, format_command_line, inspect_artifact, parse_command_line,
-    parse_recipe, serialize_recipe, try_build_schtasks_command, validate_job,
+    AndroidJob, AndroidOperation, CaseMetadata, ForensicOptions, ProfileStore, SavedProfile, ScheduleCadence,
+    ScheduleSpec, ToolFamily, ValidationSeverity, build_args, build_batch_script, build_powershell_script,
+    build_shell_script, builtin_presets, decode_status_code, find_preset, format_command_line, inspect_artifact,
+    parse_command_line, parse_recipe, serialize_recipe, try_build_schtasks_command, validate_job,
 };
 use android2rust_report::{ReportFormat, parse_log_file_with_options, write_report, write_timeline};
 use android2rust_runner::{CancelToken, detect_environment, run_job_blocking};
 use android2rust_wpd::{
     CopyOutOptions, DirectoryMtpSource, LiveWpdSource, MobileFileQuery, MobileFileSearchProvider, MtpDeviceSource,
-    WpdDevicesProvider, WpdError, copy_out, search_devices, write_wpd_entries_export,
+    WpdDevicesProvider, WpdError, copy_out, safe_relative_copy_path, search_devices, write_wpd_entries_export,
 };
 use chrono::{DateTime, NaiveDate, Utc};
-use guap_export::{ExportFormat, ExportOptions};
+use guap_export::{ExportFormat, ExportOptions, custody_sidecar_path};
 pub use guap_mcp::PolicyMode;
-use guap_mcp::{ActionCommand, ActionRiskLevel, McpServerRegistry, McpToolError};
+use guap_mcp::{
+    ActionCommand, ActionRiskLevel, JsonRpcError, McpServerRegistry, McpToolError, RollbackSnapshot,
+    validate_against_schema,
+};
 use guap_table::{GuapQuery, SortDirection, TableData, TableProvider, TableQuery, TableSchema};
 use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{debug, error, info};
+
+const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "android2rust-mcp";
@@ -74,6 +80,7 @@ fn get_legacy_tools_manifest() -> Value {
                 "type": "object",
                 "properties": {
                     "job": { "type": "object", "description": "Optional full AndroidJob JSON object" },
+                    "command": { "type": "string", "description": "Optional raw adb or fastboot command-line string" },
                     "op": { "type": "string", "description": "Optional operation slug (e.g. devices, install, pull, fastboot-flash, inspect)" },
                     "preset": { "type": "string", "description": "Optional built-in preset ID or name" },
                     "source": { "type": "string", "description": "Local file/artifact/APK/image or remote pull path" },
@@ -84,6 +91,7 @@ fn get_legacy_tools_manifest() -> Value {
                     "include_scripts": { "type": "boolean", "description": "Include .a2r, .bat, .ps1, and .sh outputs" },
                     "task_name": { "type": "string", "description": "Optional Task Scheduler task name to generate schtasks command" },
                     "cadence": { "type": "string", "description": "Schedule cadence: daily, weekly, hourly, onstart, onlogon" },
+                    "days": { "type": "string", "description": "Optional weekly schedule days (* or MON..SUN)" },
                     "start_time": { "type": "string", "description": "HH:MM start time (default 02:00)" }
                 }
             }
@@ -107,7 +115,7 @@ fn get_legacy_tools_manifest() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "Exit code integer or status string" }
+                    "code": { "type": ["string", "integer"], "description": "Exit code integer or status string" }
                 },
                 "required": ["code"]
             }
@@ -204,13 +212,19 @@ fn get_legacy_tools_manifest() -> Value {
                     "output": { "type": "string", "description": "Output file path or directory when format is 'all'" },
                     "format": { "type": "string", "description": "html, json, markdown, timeline-csv, timeline-jsonl, or all" },
                     "timeline_output": { "type": "string", "description": "Optional secondary output file for chronological CSV or JSONL timeline export" },
+                    "max_entries": { "type": "integer", "minimum": 0, "description": "Maximum forensic entries to emit (default 2000)" },
                     "ab_password": { "type": "string", "description": "Optional passphrase for encrypted .ab backups" },
                     "case_id": { "type": "string", "description": "Optional case identifier for chain-of-custody header" },
                     "evidence_id": { "type": "string", "description": "Optional evidence identifier" },
                     "examiner": { "type": "string", "description": "Optional examiner name" },
                     "job": { "type": "object", "description": "Optional job to dry-run if log_path is omitted" },
+                    "op": { "type": "string", "description": "Optional operation slug (e.g. devices, install, pull, fastboot-flash, inspect)" },
+                    "command": { "type": "string", "description": "Optional raw adb or fastboot command-line string" },
+                    "preset": { "type": "string", "description": "Optional built-in preset ID or name" },
                     "source": { "type": "string" },
                     "target": { "type": "string" },
+                    "serial": { "type": "string", "description": "Target Android device serial (-s)" },
+                    "slot": { "type": "string", "description": "Optional Fastboot A/B slot (--slot a | b | all)" },
                     "dry_run": { "type": "boolean", "description": "Preview report plan without writing files" },
                     "confirm_destructive": { "type": "boolean", "description": "Must be true to write report files under AllowMutating policy" }
                 },
@@ -257,6 +271,8 @@ impl ActionCommand for WpdDevicesAction {
             "properties": {
                 "source_dir": { "type": "string", "description": "Optional offline synthetic MTP directory fixture path" },
                 "filter": { "type": "string", "description": "Optional tabular query filter expression over device columns" },
+                "sort": { "type": "string", "description": "Optional tabular query sort spec (e.g. 'friendly_name:asc')" },
+                "columns": { "type": "array", "items": { "type": "string" }, "description": "Optional projected column IDs" },
                 "offset": { "type": "integer", "minimum": 0 },
                 "limit": { "type": "integer", "minimum": 1 }
             }
@@ -414,41 +430,258 @@ impl ActionCommand for MobileFileSearchAction {
         let tq = parse_mcp_table_query(&provider.schema(), args)?;
         let table_data = provider.query(&tq)?;
 
-        let copied =
-            if !dry_run && let Some(dest) = args["copy_out_dir"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let opts = CopyOutOptions {
-                    preserve_tree: args["preserve_tree"].as_bool().unwrap_or(true),
-                    overwrite: args["overwrite"].as_bool().unwrap_or(false),
-                    max_copy_bytes: None,
-                };
-                Some(
-                    copy_out(source.as_ref(), &entries, Path::new(dest), &opts).map_err(|e| match e {
-                        WpdError::PathTraversal(m) | WpdError::InvalidQuery(m) => McpToolError::InvalidParams(m),
-                        other => McpToolError::ExecutionFailed(other.to_string()),
-                    })?,
-                )
-            } else {
-                None
-            };
+        let copy_out_dir_str = args["copy_out_dir"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let export_path_str = args["export_path"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let preserve_tree = args["preserve_tree"].as_bool().unwrap_or(true);
+        let overwrite = args["overwrite"].as_bool().unwrap_or(false);
 
-        let custody =
-            if !dry_run && let Some(out_str) = args["export_path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let fmt_str = args["export_format"].as_str().unwrap_or("csv");
-                let fmt = ExportFormat::parse(fmt_str).map_err(|e| McpToolError::InvalidParams(e.to_string()))?;
-                let manifest = write_wpd_entries_export(&entries, Path::new(out_str), fmt, &ExportOptions::default())
-                    .map_err(|e| McpToolError::ExecutionFailed(e.to_string()))?;
-                Some(manifest)
-            } else {
-                None
-            };
+        let mut rollback_files: Vec<Value> = Vec::new();
+        let mut any_too_large = false;
 
-        Ok(json!({
+        let copy_out_dir_existed = copy_out_dir_str.map(|d| Path::new(d).exists()).unwrap_or(false);
+        let mut pre_copy_snapshots: BTreeMap<PathBuf, (Option<String>, bool)> = BTreeMap::new();
+        if !dry_run
+            && overwrite
+            && let Some(dest) = copy_out_dir_str
+            && Path::new(dest).is_dir()
+            && let Ok(canon_dest) = std::fs::canonicalize(dest)
+        {
+            for entry in &entries {
+                if entry.is_folder {
+                    continue;
+                }
+                if let Ok(rel) = safe_relative_copy_path(entry, preserve_tree) {
+                    let candidate = canon_dest.join(rel);
+                    if candidate.is_file() && !pre_copy_snapshots.contains_key(&candidate) {
+                        let (hex, too_large) = read_prior_bytes_hex(&candidate);
+                        if too_large {
+                            any_too_large = true;
+                        }
+                        pre_copy_snapshots.insert(candidate, (hex, too_large));
+                    }
+                }
+            }
+        }
+
+        let export_parent_dir = export_path_str.and_then(|out_str| {
+            Path::new(out_str)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.display().to_string())
+        });
+        let export_parent_existed = export_path_str.is_some_and(|out_str| {
+            Path::new(out_str)
+                .parent()
+                .is_none_or(|p| p.as_os_str().is_empty() || p.exists())
+        });
+        let export_pre_snapshot = export_path_str.map(|out_str| {
+            let out_path = Path::new(out_str);
+            let sidecar_path = custody_sidecar_path(out_path);
+            let main_snap = capture_path_state("export", out_path);
+            let sidecar_snap = capture_path_state("custody_sidecar", &sidecar_path);
+            if main_snap.1 || sidecar_snap.1 {
+                any_too_large = true;
+            }
+            (main_snap.0, sidecar_snap.0)
+        });
+
+        let copied = if !dry_run && let Some(dest) = copy_out_dir_str {
+            let opts = CopyOutOptions {
+                preserve_tree,
+                overwrite,
+                max_copy_bytes: None,
+            };
+            let records = copy_out(source.as_ref(), &entries, Path::new(dest), &opts).map_err(|e| match e {
+                WpdError::PathTraversal(m) | WpdError::InvalidQuery(m) => McpToolError::InvalidParams(m),
+                other => McpToolError::ExecutionFailed(other.to_string()),
+            })?;
+            for rec in &records {
+                if let Some((prior_hex, _)) = pre_copy_snapshots.get(&rec.destination_path) {
+                    rollback_files.push(json!({
+                        "kind": "copy_out",
+                        "path": rec.destination_path.display().to_string(),
+                        "existed_before": true,
+                        "prior_bytes_hex": prior_hex,
+                    }));
+                } else {
+                    rollback_files.push(json!({
+                        "kind": "copy_out",
+                        "path": rec.destination_path.display().to_string(),
+                        "existed_before": false,
+                        "prior_bytes_hex": Value::Null,
+                    }));
+                }
+            }
+            Some(records)
+        } else {
+            if dry_run && let Some(dest) = copy_out_dir_str {
+                let dest_path = Path::new(dest);
+                for entry in &entries {
+                    if entry.is_folder {
+                        continue;
+                    }
+                    if let Ok(rel) = safe_relative_copy_path(entry, preserve_tree) {
+                        let planned = dest_path.join(rel);
+                        let (snap, too_large) = if overwrite && planned.is_file() {
+                            capture_path_state("copy_out", &planned)
+                        } else {
+                            (
+                                json!({
+                                    "kind": "copy_out",
+                                    "path": planned.display().to_string(),
+                                    "existed_before": false,
+                                    "prior_bytes_hex": Value::Null,
+                                }),
+                                false,
+                            )
+                        };
+                        if too_large {
+                            any_too_large = true;
+                        }
+                        rollback_files.push(snap);
+                    }
+                }
+            }
+            None
+        };
+
+        let custody = if !dry_run && let Some(out_str) = export_path_str {
+            let fmt_str = args["export_format"].as_str().unwrap_or("csv");
+            let fmt = ExportFormat::parse(fmt_str).map_err(|e| McpToolError::InvalidParams(e.to_string()))?;
+            let manifest = write_wpd_entries_export(&entries, Path::new(out_str), fmt, &ExportOptions::default())
+                .map_err(|e| McpToolError::ExecutionFailed(e.to_string()))?;
+            Some(manifest)
+        } else {
+            None
+        };
+
+        if let Some((main_snap, sidecar_snap)) = export_pre_snapshot {
+            rollback_files.push(main_snap);
+            rollback_files.push(sidecar_snap);
+        }
+
+        let rollback_snapshot = if wants_copy_out || wants_export {
+            let target_label = match (copy_out_dir_str, export_path_str) {
+                (Some(c), Some(e)) => format!("{c} | {e}"),
+                (Some(c), None) => c.to_string(),
+                (None, Some(e)) => e.to_string(),
+                (None, None) => String::new(),
+            };
+            Some(RollbackSnapshot::new(
+                "android2rust_mobile_file_search",
+                target_label,
+                json!({
+                    "dry_run_preview": dry_run,
+                    "copy_out_dir": copy_out_dir_str,
+                    "copy_out_dir_existed": copy_out_dir_existed,
+                    "export_path": export_path_str,
+                    "export_parent_dir": export_parent_dir,
+                    "export_parent_existed": export_parent_existed,
+                    "files": rollback_files,
+                }),
+                "Remove newly copied/exported files (including .custody.json sidecar) and restore any overwritten files",
+                !any_too_large,
+            ))
+        } else {
+            None
+        };
+
+        let mut response = json!({
             "status": "ok",
             "dry_run": dry_run,
             "matched_count": entries.len(),
             "table": table_data_to_json(&table_data),
             "copied": copied,
             "custody_manifest": custody,
+        });
+        if let (Some(snap), Some(obj)) = (rollback_snapshot, response.as_object_mut()) {
+            obj.insert(
+                "rollback_snapshot".to_string(),
+                serde_json::to_value(snap).map_err(McpToolError::Serialization)?,
+            );
+        }
+        Ok(response)
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        if snapshot.action != self.command_id() {
+            return Err(McpToolError::InvalidParams(format!(
+                "rollback snapshot action '{}' does not match '{}'",
+                snapshot.action,
+                self.command_id()
+            )));
+        }
+        if !snapshot.restorable {
+            return Err(McpToolError::InvalidParams(format!(
+                "rollback snapshot '{}' for '{}' is marked non-restorable",
+                snapshot.snapshot_id, snapshot.action
+            )));
+        }
+        let files = snapshot
+            .before_state
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| McpToolError::InvalidParams("snapshot.before_state missing 'files' array".to_string()))?;
+
+        let copy_out_dir = snapshot.before_state.get("copy_out_dir").and_then(Value::as_str);
+        let copy_out_dir_existed = snapshot
+            .before_state
+            .get("copy_out_dir_existed")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let export_parent_dir = snapshot.before_state.get("export_parent_dir").and_then(Value::as_str);
+        let export_parent_existed = snapshot
+            .before_state
+            .get("export_parent_existed")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        if dry_run {
+            let mut to_delete = Vec::new();
+            let mut to_restore = Vec::new();
+            for item in files {
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| McpToolError::InvalidParams("file entry missing 'path'".to_string()))?;
+                let existed = item.get("existed_before").and_then(Value::as_bool).unwrap_or(false);
+                if existed {
+                    to_restore.push(path.to_string());
+                } else {
+                    to_delete.push(path.to_string());
+                }
+            }
+            return Ok(json!({
+                "rolled_back": false,
+                "dry_run": true,
+                "action": self.command_id(),
+                "files_to_delete": to_delete,
+                "files_to_restore": to_restore,
+            }));
+        }
+
+        let (deleted_files, restored_files) =
+            apply_file_entries_rollback(files).map_err(McpToolError::ExecutionFailed)?;
+
+        if let Some(dir) = copy_out_dir {
+            prune_empty_dirs_under(Path::new(dir), !copy_out_dir_existed);
+        }
+        if let Some(parent) = export_parent_dir
+            && !export_parent_existed
+        {
+            let _ = std::fs::remove_dir(Path::new(parent));
+        }
+
+        Ok(json!({
+            "rolled_back": true,
+            "dry_run": false,
+            "action": self.command_id(),
+            "deleted_files": deleted_files,
+            "restored_files": restored_files,
         }))
     }
 }
@@ -491,12 +724,24 @@ impl ActionCommand for WpdDeleteAction {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| McpToolError::InvalidParams("missing required string 'object_id'".to_string()))?;
 
+        let snapshot = RollbackSnapshot::non_restorable(
+            self.command_id(),
+            format!("{device_id}:{object_id}"),
+            json!({
+                "device_id": device_id,
+                "object_id": object_id,
+                "dry_run": dry_run,
+            }),
+            "WPD/MTP object deletion is permanent and not automatically reversible",
+        );
+
         if dry_run {
             return Ok(json!({
                 "status": "dry_run",
                 "device_id": device_id,
                 "object_id": object_id,
                 "deleted": false,
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -508,6 +753,7 @@ impl ActionCommand for WpdDeleteAction {
             "device_id": device_id,
             "object_id": object_id,
             "deleted": true,
+            "rollback_snapshot": snapshot,
         }))
     }
 }
@@ -783,13 +1029,22 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                     } else {
                         AndroidJob::default()
                     };
+                    let snapshot = build_profiles_rollback_snapshot(&store, "save", name)?;
                     let profiles = store.upsert_profile(name, desc, job).map_err(|e| e.to_string())?;
-                    serde_json::to_value(profiles).map_err(|e| e.to_string())
+                    Ok(json!({
+                        "profiles": profiles,
+                        "rollback_snapshot": snapshot,
+                    }))
                 }
                 "delete" => {
                     let name = args["name"].as_str().ok_or("Missing 'name' for delete")?;
+                    let snapshot = build_profiles_rollback_snapshot(&store, "delete", name)?;
                     let (removed, profiles) = store.delete_profile(name).map_err(|e| e.to_string())?;
-                    Ok(json!({ "removed": removed, "profiles": profiles }))
+                    Ok(json!({
+                        "removed": removed,
+                        "profiles": profiles,
+                        "rollback_snapshot": snapshot,
+                    }))
                 }
                 other => Err(format!("Unsupported profiles action: {other}")),
             }
@@ -837,7 +1092,31 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 ));
             }
             let res = run_job_blocking(&job, None, &CancelToken::new()).map_err(|e| e.to_string())?;
-            serde_json::to_value(res).map_err(|e| e.to_string())
+            let target_label = if !res.destination.is_empty() {
+                res.destination.clone()
+            } else if !res.source.is_empty() {
+                res.source.clone()
+            } else {
+                res.command_line.clone()
+            };
+            let snapshot = RollbackSnapshot::non_restorable(
+                "android2rust_run",
+                target_label,
+                json!({
+                    "command_line": res.command_line,
+                    "dry_run": res.dry_run,
+                    "exit_code": res.exit_code,
+                }),
+                "ADB/Fastboot command execution is not automatically reversible",
+            );
+            let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "rollback_snapshot".to_string(),
+                    serde_json::to_value(snapshot).map_err(|e| e.to_string())?,
+                );
+            }
+            Ok(val)
         }
         "android2rust_report" => {
             let out_str = args["output"].as_str().ok_or("Missing required string 'output'")?;
@@ -866,13 +1145,14 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 run_job_blocking(&job, None, &CancelToken::new()).map_err(|e| e.to_string())?
             };
 
+            let tl_opt = args["timeline_output"].as_str().filter(|s| !s.trim().is_empty());
+            let snapshot = build_report_rollback_snapshot(out_str, format, tl_opt, false);
             let written = write_report(&result, format, Path::new(out_str)).map_err(|e| e.to_string())?;
-            let timeline_written =
-                if let Some(tl_str) = args["timeline_output"].as_str().filter(|s| !s.trim().is_empty()) {
-                    Some(write_timeline(&result, Path::new(tl_str)).map_err(|e| e.to_string())?)
-                } else {
-                    None
-                };
+            let timeline_written = if let Some(tl_str) = tl_opt {
+                Some(write_timeline(&result, Path::new(tl_str)).map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
             Ok(json!({
                 "status": "success",
                 "files_written": written,
@@ -880,6 +1160,7 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 "exit_code": result.exit_code,
                 "log_sha256": result.log_sha256,
                 "log_sha512": result.log_sha512,
+                "rollback_snapshot": snapshot,
             }))
         }
         other => Err(format!("Unknown android2rust MCP tool: {other}")),
@@ -924,12 +1205,464 @@ fn merge_forensic_args(job: &mut AndroidJob, args: &Value) {
     }
 }
 
-fn enforce_legacy_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> Result<(), Value> {
-    let is_mutating_call = match tool_name {
+fn is_legacy_mutating_call(tool_name: &str, args: &Value) -> bool {
+    match tool_name {
         "android2rust_run" | "android2rust_report" => true,
         "android2rust_profiles" => matches!(args["action"].as_str(), Some("save" | "delete")),
         _ => false,
+    }
+}
+
+fn ensure_legacy_schema_properties(schema: &mut Value, is_mutating: bool) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
     };
+    let props = obj.entry("properties").or_insert_with(|| Value::Object(Map::new()));
+    let Some(props_map) = props.as_object_mut() else {
+        return;
+    };
+    props_map.entry("dry_run").or_insert_with(|| {
+        json!({
+            "type": "boolean",
+            "description": "Preview action without applying changes"
+        })
+    });
+    if is_mutating {
+        props_map.entry("confirm_destructive").or_insert_with(|| {
+            json!({
+                "type": "boolean",
+                "description": "Must be true to permit mutating or destructive execution"
+            })
+        });
+    }
+}
+
+fn legacy_tool_input_schema(tool_name: &str, is_mutating: bool) -> Option<Value> {
+    let manifest = get_legacy_tools_manifest();
+    let arr = manifest.as_array()?;
+    let mut schema = arr
+        .iter()
+        .find(|t| t["name"].as_str() == Some(tool_name))?
+        .get("inputSchema")?
+        .clone();
+    ensure_legacy_schema_properties(&mut schema, is_mutating);
+    Some(schema)
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return Err("invalid hex byte length".to_string());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.as_chunks::<2>().0 {
+        let s = std::str::from_utf8(chunk).map_err(|e| format!("invalid hex string: {e}"))?;
+        let val = u8::from_str_radix(s, 16).map_err(|e| format!("invalid hex byte '{s}': {e}"))?;
+        out.push(val);
+    }
+    Ok(out)
+}
+
+fn read_prior_bytes_hex(path: &Path) -> (Option<String>, bool) {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 => (None, true),
+        Ok(_) => match std::fs::read(path) {
+            Ok(bytes) => (Some(encode_hex_lower(&bytes)), false),
+            Err(_) => (None, true),
+        },
+        Err(_) => (None, true),
+    }
+}
+
+fn capture_path_state(kind: &str, path: &Path) -> (Value, bool) {
+    if path.is_file() {
+        let (hex, too_large) = read_prior_bytes_hex(path);
+        (
+            json!({
+                "kind": kind,
+                "path": path.display().to_string(),
+                "existed_before": true,
+                "prior_bytes_hex": hex,
+            }),
+            too_large,
+        )
+    } else {
+        (
+            json!({
+                "kind": kind,
+                "path": path.display().to_string(),
+                "existed_before": false,
+                "prior_bytes_hex": Value::Null,
+            }),
+            false,
+        )
+    }
+}
+
+fn apply_file_entries_rollback(files: &[Value]) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut deleted = Vec::new();
+    let mut restored = Vec::new();
+    for item in files {
+        let path_str = item
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "rollback file entry missing 'path'".to_string())?;
+        let existed_before = item.get("existed_before").and_then(Value::as_bool).unwrap_or(false);
+        let path = Path::new(path_str);
+        if existed_before {
+            let hex = item
+                .get("prior_bytes_hex")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("missing prior_bytes_hex for pre-existing file '{path_str}'"))?;
+            let bytes = decode_hex(hex)?;
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed creating parent directory for '{path_str}': {e}"))?;
+            }
+            std::fs::write(path, bytes).map_err(|e| format!("failed restoring '{path_str}': {e}"))?;
+            restored.push(path_str.to_string());
+        } else if path.exists() {
+            std::fs::remove_file(path).map_err(|e| format!("failed removing created file '{path_str}': {e}"))?;
+            deleted.push(path_str.to_string());
+        }
+    }
+    Ok((deleted, restored))
+}
+
+fn prune_empty_dirs_under(root: &Path, remove_root_if_empty: bool) {
+    if !root.is_dir() {
+        return;
+    }
+    let mut dirs = Vec::new();
+    collect_subdirs_postorder(root, &mut dirs);
+    for d in dirs {
+        let _ = std::fs::remove_dir(&d);
+    }
+    if remove_root_if_empty {
+        let _ = std::fs::remove_dir(root);
+    }
+}
+
+fn collect_subdirs_postorder(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_subdirs_postorder(&path, out);
+            out.push(path);
+        }
+    }
+}
+
+fn build_profiles_rollback_snapshot(
+    store: &ProfileStore,
+    operation: &str,
+    name: &str,
+) -> Result<RollbackSnapshot, String> {
+    let prior = store.find_profile(name).map_err(|e| e.to_string())?;
+    let profiles_file_existed = store.profiles_path().is_file();
+    let store_dir_existed = store.root_dir().is_dir();
+    let restorable = match operation {
+        "save" => true,
+        "delete" => prior.is_some(),
+        _ => false,
+    };
+    let hint = match operation {
+        "save" if prior.is_some() => format!("Restore previous definition of profile '{name}'"),
+        "save" => format!("Remove newly created profile '{name}'"),
+        "delete" if prior.is_some() => format!("Restore deleted profile '{name}'"),
+        _ => format!("No-op: profile '{name}' did not exist before delete"),
+    };
+    Ok(RollbackSnapshot::new(
+        "android2rust_profiles",
+        name,
+        json!({
+            "operation": operation,
+            "store_dir": store.root_dir().display().to_string(),
+            "store_dir_existed": store_dir_existed,
+            "profiles_path": store.profiles_path().display().to_string(),
+            "profiles_file_existed": profiles_file_existed,
+            "name": name,
+            "existed": prior.is_some(),
+            "previous_profile": prior,
+        }),
+        hint,
+        restorable,
+    ))
+}
+
+fn planned_report_output_paths(out_str: &str, format: ReportFormat, timeline_output: Option<&str>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let output = Path::new(out_str);
+    match format {
+        ReportFormat::All => {
+            let dir = if output.extension().is_some() {
+                output.parent().unwrap_or_else(|| Path::new("."))
+            } else {
+                output
+            };
+            let stem = output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|_| output.extension().is_some())
+                .unwrap_or("android2rust_report");
+            paths.push(dir.join(format!("{stem}.html")));
+            paths.push(dir.join(format!("{stem}.json")));
+            paths.push(dir.join(format!("{stem}.md")));
+        }
+        _ => paths.push(output.to_path_buf()),
+    }
+    if let Some(tl) = timeline_output.map(str::trim).filter(|s| !s.is_empty()) {
+        paths.push(PathBuf::from(tl));
+    }
+    paths
+}
+
+fn collect_missing_parent_dirs(paths: &[PathBuf]) -> Vec<String> {
+    let mut missing = BTreeSet::new();
+    for p in paths {
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let mut cur = parent;
+            while !cur.as_os_str().is_empty() && !cur.exists() {
+                missing.insert(cur.display().to_string());
+                match cur.parent() {
+                    Some(next) if next != cur => cur = next,
+                    _ => break,
+                }
+            }
+        }
+    }
+    let mut list: Vec<String> = missing.into_iter().collect();
+    list.sort_by_key(|b| std::cmp::Reverse(b.len()));
+    list
+}
+
+fn build_report_rollback_snapshot(
+    out_str: &str,
+    format: ReportFormat,
+    timeline_output: Option<&str>,
+    dry_run_preview: bool,
+) -> RollbackSnapshot {
+    let paths = planned_report_output_paths(out_str, format, timeline_output);
+    let missing_dirs = collect_missing_parent_dirs(&paths);
+    let mut file_snaps = Vec::with_capacity(paths.len());
+    let mut any_too_large = false;
+    for p in &paths {
+        let (snap, too_large) = capture_path_state("report", p);
+        if too_large {
+            any_too_large = true;
+        }
+        file_snaps.push(snap);
+    }
+    RollbackSnapshot::new(
+        "android2rust_report",
+        out_str,
+        json!({
+            "dry_run_preview": dry_run_preview,
+            "files": file_snaps,
+            "missing_dirs": missing_dirs,
+        }),
+        "Remove newly written report/timeline files and restore any overwritten files",
+        !any_too_large,
+    )
+}
+
+fn parse_optional_bool_param(obj: &Map<String, Value>, field: &str) -> Result<bool, JsonRpcError> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(JsonRpcError::invalid_params(format!("'{field}' must be a boolean"))),
+    }
+}
+
+fn rollback_legacy_tool(snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, JsonRpcError> {
+    match snapshot.action.as_str() {
+        "android2rust_profiles" => {
+            let op = snapshot
+                .before_state
+                .get("operation")
+                .and_then(Value::as_str)
+                .ok_or_else(|| JsonRpcError::invalid_params("profiles snapshot missing 'operation'"))?;
+            let store_dir = snapshot
+                .before_state
+                .get("store_dir")
+                .and_then(Value::as_str)
+                .ok_or_else(|| JsonRpcError::invalid_params("profiles snapshot missing 'store_dir'"))?;
+            let name = snapshot
+                .before_state
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| JsonRpcError::invalid_params("profiles snapshot missing 'name'"))?;
+            let existed = snapshot
+                .before_state
+                .get("existed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let profiles_file_existed = snapshot
+                .before_state
+                .get("profiles_file_existed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let store_dir_existed = snapshot
+                .before_state
+                .get("store_dir_existed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            if !matches!(op, "save" | "delete") {
+                return Err(JsonRpcError::invalid_params(format!(
+                    "unsupported profiles rollback operation '{op}'"
+                )));
+            }
+            if dry_run {
+                return Ok(json!({
+                    "rolled_back": false,
+                    "dry_run": true,
+                    "action": "android2rust_profiles",
+                    "operation": op,
+                    "name": name,
+                    "will_restore_prior": existed,
+                }));
+            }
+
+            let store = ProfileStore::with_dir(store_dir);
+            match op {
+                "save" => {
+                    if existed {
+                        let prev_val = snapshot
+                            .before_state
+                            .get("previous_profile")
+                            .filter(|v| !v.is_null())
+                            .ok_or_else(|| {
+                                JsonRpcError::invalid_params("profiles snapshot missing 'previous_profile'")
+                            })?;
+                        let prev: SavedProfile = serde_json::from_value(prev_val.clone()).map_err(|e| {
+                            JsonRpcError::invalid_params(format!("invalid 'previous_profile' in snapshot: {e}"))
+                        })?;
+                        let mut list = store
+                            .load_profiles()
+                            .map_err(|e| JsonRpcError::internal_error(e.to_string()))?;
+                        list.retain(|p| !p.id.eq_ignore_ascii_case(&prev.id) && !p.name.eq_ignore_ascii_case(name));
+                        list.push(prev);
+                        list.sort_by_key(|a| a.name.to_ascii_lowercase());
+                        store
+                            .save_profiles(&list)
+                            .map_err(|e| JsonRpcError::internal_error(e.to_string()))?;
+                    } else {
+                        let (_, remaining) = store
+                            .delete_profile(name)
+                            .map_err(|e| JsonRpcError::internal_error(e.to_string()))?;
+                        if remaining.is_empty() && !profiles_file_existed {
+                            let _ = std::fs::remove_file(store.profiles_path());
+                            if !store_dir_existed {
+                                let _ = std::fs::remove_dir(store.root_dir());
+                            }
+                        }
+                    }
+                }
+                "delete" => {
+                    if !existed {
+                        return Err(JsonRpcError::invalid_params(
+                            "profiles delete snapshot has existed=false and cannot restore a missing profile",
+                        ));
+                    }
+                    let prev_val = snapshot
+                        .before_state
+                        .get("previous_profile")
+                        .filter(|v| !v.is_null())
+                        .ok_or_else(|| JsonRpcError::invalid_params("profiles snapshot missing 'previous_profile'"))?;
+                    let prev: SavedProfile = serde_json::from_value(prev_val.clone()).map_err(|e| {
+                        JsonRpcError::invalid_params(format!("invalid 'previous_profile' in snapshot: {e}"))
+                    })?;
+                    let mut list = store
+                        .load_profiles()
+                        .map_err(|e| JsonRpcError::internal_error(e.to_string()))?;
+                    list.retain(|p| !p.id.eq_ignore_ascii_case(&prev.id) && !p.name.eq_ignore_ascii_case(name));
+                    list.push(prev);
+                    list.sort_by_key(|a| a.name.to_ascii_lowercase());
+                    store
+                        .save_profiles(&list)
+                        .map_err(|e| JsonRpcError::internal_error(e.to_string()))?;
+                }
+                _ => unreachable!(),
+            }
+
+            Ok(json!({
+                "rolled_back": true,
+                "dry_run": false,
+                "action": "android2rust_profiles",
+                "operation": op,
+                "name": name,
+                "restored_prior": existed,
+            }))
+        }
+        "android2rust_report" => {
+            let files = snapshot
+                .before_state
+                .get("files")
+                .and_then(Value::as_array)
+                .ok_or_else(|| JsonRpcError::invalid_params("report snapshot missing 'files' array"))?;
+            if dry_run {
+                let mut to_delete = Vec::new();
+                let mut to_restore = Vec::new();
+                for item in files {
+                    let path = item
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| JsonRpcError::invalid_params("report file entry missing 'path'"))?;
+                    if item.get("existed_before").and_then(Value::as_bool).unwrap_or(false) {
+                        to_restore.push(path.to_string());
+                    } else {
+                        to_delete.push(path.to_string());
+                    }
+                }
+                return Ok(json!({
+                    "rolled_back": false,
+                    "dry_run": true,
+                    "action": "android2rust_report",
+                    "files_to_delete": to_delete,
+                    "files_to_restore": to_restore,
+                }));
+            }
+
+            let (deleted_files, restored_files) =
+                apply_file_entries_rollback(files).map_err(JsonRpcError::internal_error)?;
+            if let Some(missing_dirs) = snapshot.before_state.get("missing_dirs").and_then(Value::as_array) {
+                for d in missing_dirs.iter().filter_map(Value::as_str) {
+                    let _ = std::fs::remove_dir(Path::new(d));
+                }
+            }
+            Ok(json!({
+                "rolled_back": true,
+                "dry_run": false,
+                "action": "android2rust_report",
+                "deleted_files": deleted_files,
+                "restored_files": restored_files,
+            }))
+        }
+        other => Err(JsonRpcError::internal_error(format!(
+            "action '{other}' does not implement automated rollback"
+        ))),
+    }
+}
+
+fn enforce_legacy_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> Result<(), Value> {
+    let is_mutating_call = is_legacy_mutating_call(tool_name, args);
     if !is_mutating_call {
         return Ok(());
     }
@@ -969,6 +1702,53 @@ fn enforce_legacy_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> R
     }
 }
 
+fn has_non_empty_string_arg(args: &Value, key: &str) -> bool {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+fn enforce_conditional_wpd_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> Result<(), Value> {
+    if tool_name != "android2rust_mobile_file_search" {
+        return Ok(());
+    }
+    let wants_write = has_non_empty_string_arg(args, "copy_out_dir") || has_non_empty_string_arg(args, "export_path");
+    if !wants_write {
+        return Ok(());
+    }
+    let dry_run = args.get("dry_run").and_then(Value::as_bool) == Some(true);
+    match policy {
+        PolicyMode::ReadOnlyOnly => Err(json!({
+            "code": -32003,
+            "message": "SAFETY REFUSAL: copy_out_dir/export_path write files to disk and are denied under ReadOnlyOnly policy"
+        })),
+        PolicyMode::DryRunOnly => {
+            if dry_run {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": "SAFETY REFUSAL: copy_out_dir/export_path require dry_run=true under DryRunOnly policy"
+                }))
+            }
+        }
+        PolicyMode::AllowMutating => {
+            if dry_run {
+                return Ok(());
+            }
+            if args.get("confirm_destructive").and_then(Value::as_bool) == Some(true) {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": "SAFETY REFUSAL: copy_out_dir/export_path require confirm_destructive=true under AllowMutating policy"
+                }))
+            }
+        }
+    }
+}
+
 pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
     handle_jsonrpc_request_with_policy(req, PolicyMode::ReadOnlyOnly)
 }
@@ -991,7 +1771,10 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
             "result": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {
-                    "tools": {}
+                    "tools": {},
+                    "experimental": {
+                        "guapRollback": true
+                    }
                 },
                 "serverInfo": {
                     "name": SERVER_NAME,
@@ -1006,6 +1789,103 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                 "tools": get_tools_manifest()
             }
         })),
+        "guap/rollback" => {
+            let req_id = id?;
+            let err_resp = |err: JsonRpcError| {
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": err,
+                }))
+            };
+            if policy == PolicyMode::ReadOnlyOnly {
+                return err_resp(JsonRpcError::policy_denied(
+                    "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly policy",
+                ));
+            }
+            let Some(params) = req.get("params").and_then(Value::as_object) else {
+                return err_resp(JsonRpcError::invalid_params("guap/rollback requires a 'params' object"));
+            };
+            let Some(snapshot_val) = params.get("snapshot") else {
+                return err_resp(JsonRpcError::invalid_params("guap/rollback requires 'params.snapshot'"));
+            };
+            let snapshot: RollbackSnapshot = match serde_json::from_value(snapshot_val.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    return err_resp(JsonRpcError::invalid_params(format!("invalid rollback snapshot: {e}")));
+                }
+            };
+            if snapshot.action.trim().is_empty() {
+                return err_resp(JsonRpcError::invalid_params(
+                    "rollback snapshot 'action' must not be empty",
+                ));
+            }
+            if !snapshot.restorable {
+                return err_resp(JsonRpcError::invalid_params(format!(
+                    "rollback snapshot '{}' for action '{}' is marked non-restorable",
+                    snapshot.snapshot_id, snapshot.action
+                )));
+            }
+            let dry_run = match parse_optional_bool_param(params, "dry_run") {
+                Ok(b) => b,
+                Err(e) => return err_resp(e),
+            };
+            match policy {
+                PolicyMode::ReadOnlyOnly => {
+                    return err_resp(JsonRpcError::policy_denied(
+                        "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly policy",
+                    ));
+                }
+                PolicyMode::DryRunOnly => {
+                    if !dry_run {
+                        return err_resp(JsonRpcError::policy_denied(format!(
+                            "SAFETY REFUSAL: guap/rollback for '{}' requires dry_run=true under DryRunOnly policy",
+                            snapshot.action
+                        )));
+                    }
+                }
+                PolicyMode::AllowMutating => {
+                    if !dry_run {
+                        let confirmed = match parse_optional_bool_param(params, "confirm_destructive") {
+                            Ok(b) => b,
+                            Err(e) => return err_resp(e),
+                        };
+                        if !confirmed {
+                            return err_resp(JsonRpcError::policy_denied(format!(
+                                "SAFETY REFUSAL: guap/rollback for '{}' requires confirm_destructive=true under AllowMutating policy",
+                                snapshot.action
+                            )));
+                        }
+                    }
+                }
+            }
+
+            if WPD_TOOL_NAMES.contains(&snapshot.action.as_str()) {
+                return build_wpd_registry(policy).handle_jsonrpc_request(req);
+            }
+            if !LEGACY_TOOL_NAMES.contains(&snapshot.action.as_str()) {
+                return err_resp(JsonRpcError::method_not_found(format!(
+                    "unknown rollback action '{}'",
+                    snapshot.action
+                )));
+            }
+
+            match rollback_legacy_tool(&snapshot, dry_run) {
+                Ok(val) => {
+                    let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{ "type": "text", "text": pretty }],
+                            "structuredContent": val,
+                            "isError": false
+                        }
+                    }))
+                }
+                Err(err) => err_resp(err),
+            }
+        }
         "tools/call" => {
             let Some(params) = req.get("params").and_then(Value::as_object) else {
                 return id.map(|req_id| {
@@ -1032,6 +1912,17 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                 });
             };
             if WPD_TOOL_NAMES.contains(&tool_name) {
+                if let Some(args) = params.get("arguments").filter(|v| v.is_object())
+                    && let Err(err_obj) = enforce_conditional_wpd_policy(tool_name, args, policy)
+                {
+                    return id.map(|req_id| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": err_obj
+                        })
+                    });
+                }
                 return build_wpd_registry(policy).handle_jsonrpc_request(req);
             }
             if !LEGACY_TOOL_NAMES.contains(&tool_name) {
@@ -1073,6 +1964,18 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                     })
                 });
             }
+            if let Some(schema) = legacy_tool_input_schema(tool_name, is_legacy_mutating_call(tool_name, args))
+                && let Err(err) = validate_against_schema(&schema, args)
+            {
+                let rpc_err = JsonRpcError::from(err);
+                return id.map(|req_id| {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": rpc_err
+                    })
+                });
+            }
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let mut exec_args = args.clone();
             if dry_run && let Some(obj) = exec_args.as_object_mut() {
@@ -1083,12 +1986,38 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                     || (tool_name == "android2rust_profiles"
                         && matches!(exec_args["action"].as_str(), Some("save" | "delete"))));
             let call_res = if is_mutating_preview {
-                Ok(json!({
-                    "dry_run": true,
-                    "tool": tool_name,
-                    "applied": false,
-                    "arguments": exec_args
-                }))
+                if tool_name == "android2rust_profiles" {
+                    let action = exec_args["action"].as_str().unwrap_or("");
+                    let store = match exec_args["store_dir"].as_str() {
+                        Some(dir) if !dir.trim().is_empty() => ProfileStore::with_dir(dir),
+                        _ => ProfileStore::default_store(),
+                    };
+                    match exec_args["name"].as_str() {
+                        Some(name) => build_profiles_rollback_snapshot(&store, action, name).map(|snapshot| {
+                            json!({
+                                "dry_run": true,
+                                "tool": tool_name,
+                                "applied": false,
+                                "arguments": exec_args,
+                                "rollback_snapshot": snapshot,
+                            })
+                        }),
+                        None => Err(format!("Missing 'name' for {action}")),
+                    }
+                } else {
+                    let out_str = exec_args["output"].as_str().unwrap_or("");
+                    let fmt_str = exec_args["format"].as_str().unwrap_or("html");
+                    let format = ReportFormat::parse(fmt_str).unwrap_or(ReportFormat::Html);
+                    let tl_opt = exec_args["timeline_output"].as_str().filter(|s| !s.trim().is_empty());
+                    let snapshot = build_report_rollback_snapshot(out_str, format, tl_opt, true);
+                    Ok(json!({
+                        "dry_run": true,
+                        "tool": tool_name,
+                        "applied": false,
+                        "arguments": exec_args,
+                        "rollback_snapshot": snapshot,
+                    }))
+                }
             } else {
                 call_tool(tool_name, &exec_args)
             };
@@ -1854,5 +2783,852 @@ mod tests {
         )
         .unwrap();
         assert_eq!(shell_unconfirmed["error"]["code"], -32003);
+    }
+
+    fn parse_tool_text(resp: &Value) -> Value {
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn mcp_phase1c_schema_validation_precedence_and_parity_fixes() {
+        // initialize advertises experimental.guapRollback = true and tools/list preserves 13 tools (9 RO + 4 Mut)
+        let init = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "initialize"
+        }))
+        .unwrap();
+        assert_eq!(init["result"]["capabilities"]["experimental"]["guapRollback"], true);
+
+        let tools = get_tools_manifest();
+        let arr = tools.as_array().unwrap();
+        assert_eq!(arr.len(), 13);
+        let ro_count = arr
+            .iter()
+            .filter(|t| t["annotations"]["readOnlyHint"].as_bool() == Some(true))
+            .count();
+        let mut_count = arr
+            .iter()
+            .filter(|t| t["annotations"]["readOnlyHint"].as_bool() == Some(false))
+            .count();
+        assert_eq!(ro_count, 9);
+        assert_eq!(mut_count, 4);
+
+        // -32003 PolicyDenied must precede -32602 InvalidParams on legacy tools
+        let ro_missing_output = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": { "max_entries": -5 }
+                }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(ro_missing_output["error"]["code"], -32003);
+
+        let unconfirmed_missing_output = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": {}
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(unconfirmed_missing_output["error"]["code"], -32003);
+
+        // dry_run=true preview does NOT bypass schema validation (-32602 for missing required 'output')
+        let dry_missing_output = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": { "dry_run": true }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_missing_output["error"]["code"], -32602);
+
+        // Negative max_entries on android2rust_report fails schema validation (-32602)
+        let bad_max_entries = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 204,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": { "output": "out.html", "max_entries": -1, "dry_run": true }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(bad_max_entries["error"]["code"], -32602);
+
+        // android2rust_decode_status accepts both string and integer code, rejects boolean
+        for (req_id, code_val) in [(205, json!(1)), (206, json!("DEVICE_UNAUTHORIZED"))] {
+            let ok = handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_decode_status",
+                    "arguments": { "code": code_val }
+                }
+            }))
+            .unwrap();
+            assert_eq!(ok["result"]["isError"], false, "code={code_val}: {ok}");
+        }
+        let bad_code = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 207,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_decode_status",
+                "arguments": { "code": true }
+            }
+        }))
+        .unwrap();
+        assert_eq!(bad_code["error"]["code"], -32602);
+
+        // android2rust_build_command accepts command + days
+        let build_cmd = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 208,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_build_command",
+                "arguments": {
+                    "command": "adb devices",
+                    "task_name": "AndroidDaily",
+                    "cadence": "weekly",
+                    "days": "MON,WED"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(build_cmd["result"]["isError"], false, "build_cmd: {build_cmd}");
+
+        // android2rust_report accepts command/preset/op/serial/slot/max_entries
+        let rep_schema_ok = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 209,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": {
+                        "output": "out.html",
+                        "op": "devices",
+                        "preset": "adb-devices",
+                        "command": "adb devices",
+                        "serial": "SER123",
+                        "slot": "a",
+                        "max_entries": 50,
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(
+            rep_schema_ok["result"]["isError"], false,
+            "rep_schema_ok: {rep_schema_ok}"
+        );
+
+        // WpdDevicesAction accepts sort and columns
+        let tmp = TempDir::new().unwrap();
+        let dcim = tmp.path().join("DCIM");
+        std::fs::create_dir_all(&dcim).unwrap();
+        std::fs::write(dcim.join("a.jpg"), b"123").unwrap();
+        let wpd_dev = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 210,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_wpd_devices",
+                "arguments": {
+                    "source_dir": tmp.path().display().to_string(),
+                    "sort": "friendly_name:asc",
+                    "columns": ["device_id", "friendly_name"]
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(wpd_dev["result"]["isError"], false, "wpd_dev: {wpd_dev}");
+    }
+
+    #[test]
+    fn mcp_phase2d_rollback_policy_matrix_and_non_restorable_rejection() {
+        let tmp = TempDir::new().unwrap();
+        let report_path = tmp.path().join("r.html");
+
+        // Emit non-restorable snapshots for android2rust_run (dry_run) and android2rust_wpd_delete (dry_run)
+        let run_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_run",
+                    "arguments": { "op": "devices", "dry_run": true }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let run_snap = parse_tool_text(&run_resp)["rollback_snapshot"].clone();
+        assert_eq!(run_snap["action"], "android2rust_run");
+        assert_eq!(run_snap["restorable"], false);
+
+        let wpd_del_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_wpd_delete",
+                    "arguments": { "device_id": "d1", "object_id": "o1", "dry_run": true }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let wpd_del_snap = parse_tool_text(&wpd_del_resp)["rollback_snapshot"].clone();
+        assert_eq!(wpd_del_snap["action"], "android2rust_wpd_delete");
+        assert_eq!(wpd_del_snap["restorable"], false);
+
+        // Non-restorable snapshots must be blocked with -32003 under ReadOnlyOnly, and rejected with -32602 under AllowMutating
+        for snap in [run_snap, wpd_del_snap] {
+            let ro_block = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 303,
+                    "method": "guap/rollback",
+                    "params": { "snapshot": snap, "confirm_destructive": true }
+                }),
+                PolicyMode::ReadOnlyOnly,
+            )
+            .unwrap();
+            assert_eq!(ro_block["error"]["code"], -32003);
+
+            let nr_reject = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 304,
+                    "method": "guap/rollback",
+                    "params": { "snapshot": snap, "confirm_destructive": true }
+                }),
+                PolicyMode::AllowMutating,
+            )
+            .unwrap();
+            assert_eq!(nr_reject["error"]["code"], -32602);
+        }
+
+        // Restorable snapshot policy matrix
+        let rep_preview = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 305,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": { "output": report_path.display().to_string(), "dry_run": true }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        let restorable_snap = parse_tool_text(&rep_preview)["rollback_snapshot"].clone();
+        assert_eq!(restorable_snap["restorable"], true);
+
+        let ro_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 306,
+                "method": "guap/rollback",
+                "params": { "snapshot": restorable_snap, "dry_run": true }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(ro_rb["error"]["code"], -32003);
+
+        let dry_mode_live_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 307,
+                "method": "guap/rollback",
+                "params": { "snapshot": restorable_snap }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_mode_live_rb["error"]["code"], -32003);
+
+        let dry_mode_dry_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 308,
+                "method": "guap/rollback",
+                "params": { "snapshot": restorable_snap, "dry_run": true }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_mode_dry_rb["result"]["isError"], false);
+        assert_eq!(dry_mode_dry_rb["result"]["structuredContent"]["dry_run"], true);
+
+        let unconfirmed_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 309,
+                "method": "guap/rollback",
+                "params": { "snapshot": restorable_snap }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(unconfirmed_rb["error"]["code"], -32003);
+
+        let unknown_snap = json!({
+            "snapshot_id": "rb-unknown-1",
+            "action": "android2rust_nonexistent",
+            "target": "t",
+            "captured_at_utc": "2026-12-01T00:00:00Z",
+            "before_state": {},
+            "restore_hint": "none",
+            "restorable": true
+        });
+        let unknown_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 310,
+                "method": "guap/rollback",
+                "params": { "snapshot": unknown_snap, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(unknown_rb["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn mcp_phase2d_roundtrip_rollback_profiles_report_and_mobile_file_search() {
+        let tmp = TempDir::new().unwrap();
+
+        // 1. android2rust_profiles save(new) -> overwrite -> rollback overwrite -> rollback delete -> delete -> rollback
+        let profile_dir = tmp.path().join("profiles");
+        let job_v1 = AndroidJob {
+            operation: AndroidOperation::Pull,
+            source_path: "/sdcard/DCIM".to_string(),
+            target_path: "out_v1".to_string(),
+            ..Default::default()
+        };
+        let save_new = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 401,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "cam_pull",
+                        "description": "v1",
+                        "store_dir": profile_dir.display().to_string(),
+                        "job": job_v1,
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(save_new["result"]["isError"], false, "save_new: {save_new}");
+        let save_new_payload = parse_tool_text(&save_new);
+        let snap_new = save_new_payload["rollback_snapshot"].clone();
+        assert_eq!(snap_new["restorable"], true);
+        let v1_saved = ProfileStore::with_dir(&profile_dir)
+            .find_profile("cam_pull")
+            .unwrap()
+            .unwrap();
+        assert_eq!(v1_saved.description, "v1");
+
+        // Overwrite profile
+        let save_v2 = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 402,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "cam_pull",
+                        "description": "v2",
+                        "store_dir": profile_dir.display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let snap_v2 = parse_tool_text(&save_v2)["rollback_snapshot"].clone();
+        assert_eq!(
+            ProfileStore::with_dir(&profile_dir)
+                .find_profile("cam_pull")
+                .unwrap()
+                .unwrap()
+                .description,
+            "v2"
+        );
+
+        // Rollback v2 overwrite restores exact v1 profile (including updated_at & description)
+        let rb_v2_dry = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 403,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap_v2, "dry_run": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_v2_dry["result"]["structuredContent"]["dry_run"], true);
+        assert_eq!(
+            ProfileStore::with_dir(&profile_dir)
+                .find_profile("cam_pull")
+                .unwrap()
+                .unwrap()
+                .description,
+            "v2"
+        );
+
+        let rb_v2 = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 404,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap_v2, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_v2["result"]["structuredContent"]["rolled_back"], true);
+        let restored_v1 = ProfileStore::with_dir(&profile_dir)
+            .find_profile("cam_pull")
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored_v1, v1_saved);
+
+        // Delete profile then rollback delete
+        let del_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 405,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_profiles",
+                    "arguments": {
+                        "action": "delete",
+                        "name": "cam_pull",
+                        "store_dir": profile_dir.display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let snap_del = parse_tool_text(&del_resp)["rollback_snapshot"].clone();
+        assert!(
+            ProfileStore::with_dir(&profile_dir)
+                .find_profile("cam_pull")
+                .unwrap()
+                .is_none()
+        );
+
+        let rb_del = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 406,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap_del, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_del["result"]["structuredContent"]["rolled_back"], true);
+        assert_eq!(
+            ProfileStore::with_dir(&profile_dir)
+                .find_profile("cam_pull")
+                .unwrap()
+                .unwrap(),
+            v1_saved
+        );
+
+        // Rollback initial save deletes profile and removes newly created profiles.json / dir
+        let rb_new = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 407,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap_new, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_new["result"]["structuredContent"]["rolled_back"], true);
+        assert!(!profile_dir.join("profiles.json").exists());
+
+        // 2. android2rust_report (format="all" + timeline_output + pre-existing file restore)
+        let xml = tmp.path().join("prefs.xml");
+        std::fs::write(&xml, r#"<?xml version="1.0"?><map><string name="k">v</string></map>"#).unwrap();
+        let rep_dir = tmp.path().join("reports");
+        let rep_stem = rep_dir.join("case.html");
+        let tl_path = tmp.path().join("tl_dir").join("timeline.csv");
+        std::fs::create_dir_all(&rep_dir).unwrap();
+        let pre_json = rep_dir.join("case.json");
+        std::fs::write(&pre_json, b"{\"prior\":true}").unwrap();
+
+        let rep_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 408,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_report",
+                    "arguments": {
+                        "log_path": xml.display().to_string(),
+                        "output": rep_stem.display().to_string(),
+                        "format": "all",
+                        "timeline_output": tl_path.display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rep_resp["result"]["isError"], false);
+        let rep_snap = parse_tool_text(&rep_resp)["rollback_snapshot"].clone();
+        assert!(rep_dir.join("case.html").is_file());
+        assert!(rep_dir.join("case.md").is_file());
+        assert!(tl_path.is_file());
+
+        let rb_rep_dry = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 409,
+                "method": "guap/rollback",
+                "params": { "snapshot": rep_snap, "dry_run": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_rep_dry["result"]["structuredContent"]["dry_run"], true);
+        assert!(tl_path.is_file());
+
+        let rb_rep = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 410,
+                "method": "guap/rollback",
+                "params": { "snapshot": rep_snap, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_rep["result"]["structuredContent"]["rolled_back"], true);
+        assert!(!rep_dir.join("case.html").exists());
+        assert!(!rep_dir.join("case.md").exists());
+        assert!(!tl_path.exists());
+        assert_eq!(std::fs::read_to_string(&pre_json).unwrap(), "{\"prior\":true}");
+
+        // 3. android2rust_mobile_file_search round-trip rollback (copy_out_dir + export_path + .custody.json sidecar)
+        let mtp_src = tmp.path().join("mtp_src");
+        std::fs::create_dir_all(mtp_src.join("DCIM")).unwrap();
+        std::fs::write(mtp_src.join("DCIM").join("pic.jpg"), b"jpgdata").unwrap();
+        let copy_dest = tmp.path().join("copied_out");
+        let export_csv = tmp.path().join("exports").join("wpd.csv");
+        let export_sidecar = custody_sidecar_path(&export_csv);
+
+        let search_live = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 411,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": mtp_src.display().to_string(),
+                        "copy_out_dir": copy_dest.display().to_string(),
+                        "export_path": export_csv.display().to_string(),
+                        "export_format": "csv",
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(search_live["result"]["isError"], false, "search_live: {search_live}");
+        let search_snap = parse_tool_text(&search_live)["rollback_snapshot"].clone();
+        assert_eq!(search_snap["restorable"], true);
+        assert!(copy_dest.join("DCIM").join("pic.jpg").is_file());
+        assert!(export_csv.is_file());
+        assert!(export_sidecar.is_file());
+
+        let rb_search_dry = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 412,
+                "method": "guap/rollback",
+                "params": { "snapshot": search_snap, "dry_run": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_search_dry["result"]["structuredContent"]["dry_run"], true);
+        assert!(export_sidecar.is_file());
+
+        let rb_search = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 413,
+                "method": "guap/rollback",
+                "params": { "snapshot": search_snap, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(rb_search["result"]["structuredContent"]["rolled_back"], true);
+        assert!(!copy_dest.exists(), "copied directory should be cleaned up");
+        assert!(!export_csv.exists(), "export CSV should be deleted");
+        assert!(!export_sidecar.exists(), ".custody.json sidecar must be deleted");
+    }
+
+    #[test]
+    fn mcp_conditional_write_policy_precedes_schema_validation() {
+        let tmp = TempDir::new().unwrap();
+        let dcim = tmp.path().join("DCIM");
+        std::fs::create_dir_all(&dcim).unwrap();
+        std::fs::write(dcim.join("a.jpg"), b"jpg").unwrap();
+        let copy_out = tmp.path().join("copy_out");
+        let export_csv = tmp.path().join("export.csv");
+
+        // Under ReadOnlyOnly, supplying copy_out_dir or export_path + invalid schema (limit: 0) must return -32003 BEFORE -32602
+        for (req_id, args) in [
+            (
+                501,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "copy_out_dir": copy_out.display().to_string(),
+                    "limit": 0
+                }),
+            ),
+            (
+                502,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "export_path": export_csv.display().to_string(),
+                    "limit": 0
+                }),
+            ),
+            (
+                503,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "copy_out_dir": copy_out.display().to_string(),
+                    "dry_run": true,
+                    "limit": 0
+                }),
+            ),
+            (
+                504,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "export_path": export_csv.display().to_string(),
+                    "dry_run": "false",
+                    "limit": 0
+                }),
+            ),
+        ] {
+            let resp = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "android2rust_mobile_file_search",
+                        "arguments": args
+                    }
+                }),
+                PolicyMode::ReadOnlyOnly,
+            )
+            .unwrap();
+            assert_eq!(resp["error"]["code"], -32003, "id={req_id}: {resp}");
+        }
+
+        // Read-only calls without write paths (absent, empty, whitespace, or null) still pass ReadOnlyOnly and return -32602 on invalid schema
+        for (req_id, args) in [
+            (
+                505,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "limit": 0
+                }),
+            ),
+            (
+                506,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "copy_out_dir": "",
+                    "export_path": null,
+                    "limit": 0
+                }),
+            ),
+            (
+                507,
+                json!({
+                    "source_dir": tmp.path().display().to_string(),
+                    "copy_out_dir": "   ",
+                    "limit": 0
+                }),
+            ),
+        ] {
+            let resp = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "android2rust_mobile_file_search",
+                        "arguments": args
+                    }
+                }),
+                PolicyMode::ReadOnlyOnly,
+            )
+            .unwrap();
+            assert_eq!(resp["error"]["code"], -32602, "id={req_id}: {resp}");
+        }
+
+        // Valid read-only call with null/empty write paths still succeeds under ReadOnlyOnly
+        let ro_ok = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 508,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "copy_out_dir": "",
+                        "export_path": null
+                    }
+                }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(ro_ok["result"]["isError"], false, "ro_ok: {ro_ok}");
+
+        // Under DryRunOnly: without dry_run=true -> -32003 even with limit=0; with dry_run=true -> -32602
+        let dry_blocked = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 509,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "copy_out_dir": copy_out.display().to_string(),
+                        "dry_run": "false",
+                        "limit": 0
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_blocked["error"]["code"], -32003);
+
+        let dry_schema_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 510,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "copy_out_dir": copy_out.display().to_string(),
+                        "dry_run": true,
+                        "limit": 0
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_schema_err["error"]["code"], -32602);
+
+        // Under AllowMutating: without confirm_destructive=true (or non-bool "false") -> -32003 even with limit=0; with confirm_destructive=true -> -32602
+        let allow_blocked = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 511,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "export_path": export_csv.display().to_string(),
+                        "confirm_destructive": "false",
+                        "limit": 0
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(allow_blocked["error"]["code"], -32003);
+
+        let allow_schema_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 512,
+                "method": "tools/call",
+                "params": {
+                    "name": "android2rust_mobile_file_search",
+                    "arguments": {
+                        "source_dir": tmp.path().display().to_string(),
+                        "export_path": export_csv.display().to_string(),
+                        "confirm_destructive": true,
+                        "limit": 0
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(allow_schema_err["error"]["code"], -32602);
     }
 }
