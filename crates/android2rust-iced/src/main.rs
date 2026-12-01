@@ -7,6 +7,8 @@ mod views;
 
 use android2rust_core::init_logging;
 use app::App;
+use guap_gui_iced::run_iced_cockpit;
+use guap_table::GuapShellMode;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -16,6 +18,7 @@ pub struct LaunchArgs {
     pub serial: Option<String>,
     pub recipe: Option<PathBuf>,
     pub profile: Option<String>,
+    pub cockpit: bool,
 }
 
 pub fn parse_launch_args_from<I>(args: I) -> LaunchArgs
@@ -51,9 +54,10 @@ where
                     out.profile = Some(p);
                 }
             }
+            "--cockpit" => out.cockpit = true,
             "--help" | "-h" => {
                 println!(
-                    "android2rust-iced [--source PATH] [--target TARGET] [--serial SERIAL] [--recipe FILE] [--profile NAME]\n\
+                    "android2rust-iced [--source PATH] [--target TARGET] [--serial SERIAL] [--recipe FILE] [--profile NAME] [--cockpit]\n\
                      Launch the cross-platform Iced desktop console for android2rust (Linux, macOS, Windows)."
                 );
                 std::process::exit(0);
@@ -92,6 +96,13 @@ pub fn build_cockpit_host() -> guap_table::TableProvidersWorkbenchHost {
 fn main() -> iced::Result {
     let _ = init_logging("warn", None);
     let launch = parse_launch_args_from(std::env::args().skip(1));
+    if launch.cockpit {
+        return run_iced_cockpit(
+            build_cockpit_host(),
+            GuapShellMode::StandaloneSuite,
+            "android2rust — ADB / Fastboot & Mobile Forensics Console",
+        );
+    }
     let icon = iced::window::icon::from_rgba(APP_ICON_RGBA.to_vec(), 32, 32).ok();
 
     iced::application(move || App::new(launch.clone()), App::update, App::view)
@@ -110,10 +121,26 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guap_gui_iced::IcedCockpitApp;
     use guap_table::{
         ApprovalStatus, ForensicCaseLock, GuapShellAction, GuapShellMode, GuapShellState, RollbackContract,
         SuiteWorkbenchHost, UiPolicyPosture,
     };
+
+    #[test]
+    fn parses_launch_args_with_cockpit_flag() {
+        let parsed = parse_launch_args_from(["--serial", "PIXEL9", "--cockpit"].into_iter().map(str::to_string));
+        assert!(parsed.cockpit);
+        assert_eq!(parsed.serial.as_deref(), Some("PIXEL9"));
+    }
+
+    #[test]
+    fn standalone_cockpit_initializes_android_host_with_dry_run_posture() {
+        let app = IcedCockpitApp::new(build_cockpit_host(), GuapShellMode::StandaloneSuite);
+        assert!(!app.state().ai_drawer_open);
+        assert_eq!(app.state().selected_suite, "android2rust");
+        assert_eq!(app.state().effective_policy(), UiPolicyPosture::DryRunOnly);
+    }
 
     #[test]
     fn cockpit_host_enforces_forensic_lock_and_bootloader_confirm_token() {

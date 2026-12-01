@@ -145,6 +145,7 @@ dependencies = [
  "arboard",
  "chrono",
  "guap-export",
+ "guap-gui-iced",
  "guap-table",
  "iced",
  "rfd",
@@ -1471,6 +1472,20 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "guap-gui-iced"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "guap-export",
+ "guap-table",
+ "iced",
+ "regex",
+ "rfd",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
