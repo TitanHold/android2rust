@@ -118,12 +118,14 @@ android2rust mcp
 
 ## Model Context Protocol (`android2rust-mcp`)
 
-Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: ["mcp"]`) to expose **13 structured tools (`9` read-only + `4` mutating)**:
+Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: ["mcp"]`) to expose **13 structured tools (`9` read-only + `4` mutating; exact tool count unchanged)** and advertise `capabilities.experimental.guapRollback = true` in `initialize`:
 
-### Policy Modes & `-32003` Safety Gating (`guap-mcp`)
+### Policy Modes, Schema Validation & `guap/rollback` (`guap-mcp`)
 - **Default (`ReadOnlyOnly`)**: All **9 read-only tools** execute freely. Mutating tools (`android2rust_profiles` `save`/`delete`, `android2rust_run`, `android2rust_report`, `android2rust_wpd_delete`) and optional disk-writing flags (`android2rust_mobile_file_search` with `copy_out_dir`/`export_path`) are **denied with JSON-RPC error `-32003` (`SAFETY REFUSAL`)**.
 - **`--dry-run-only` (`DryRunOnly`)**: Permits `dry_run: true` previews of mutating tools while denying all live mutations (`-32003`); overrides `--allow-mutating`.
 - **`--allow-mutating` (`AllowMutating`)**: Permits mutating tools/flags only when `confirm_destructive: true` is explicitly passed (otherwise returns `-32003`).
+- **Policy-First JSON Schema Validation (`-32003` before `-32602`)**: Both the custom legacy dispatcher (`validate_against_schema`) and the `guap-mcp` WPD registry (with pre-registry `enforce_conditional_wpd_policy`) enforce `-32003` policy refusals before `-32602` schema validation. Schema parity fixes include `command`/`days` on `android2rust_build_command`, `["string", "integer"]` for `code` on `android2rust_decode_status`, `command` on `android2rust_report`, and injected `dry_run`/`confirm_destructive` schema properties.
+- **`RollbackSnapshot` & `guap/rollback`**: Reversible local writes (`android2rust_profiles` `save`/`delete`, `android2rust_report` including `timeline_output`/`all` bundles, and `android2rust_mobile_file_search` local `copy_out_dir`/`export_path` + `custody_sidecar` up to `4 MiB` inline backup) emit `RollbackSnapshot` payloads restored via `guap/rollback`. Inherently irreversible `android2rust_run` and `android2rust_wpd_delete` emit explicit `RollbackSnapshot::non_restorable` (`restorable: false`).
 
 **Read-Only Tools (`9`)**:
 1. `android2rust_environment` — Host OS, `adb` / `fastboot` binary paths & SDK detection
