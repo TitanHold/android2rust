@@ -1803,6 +1803,17 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                     "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly policy",
                 ));
             }
+            if policy == PolicyMode::DryRunOnly
+                && req
+                    .get("params")
+                    .and_then(|p| p.get("dry_run"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                return err_resp(JsonRpcError::policy_denied(
+                    "SAFETY REFUSAL: guap/rollback requires dry_run=true under DryRunOnly policy",
+                ));
+            }
             let Some(params) = req.get("params").and_then(Value::as_object) else {
                 return err_resp(JsonRpcError::invalid_params("guap/rollback requires a 'params' object"));
             };
@@ -3012,7 +3023,7 @@ mod tests {
         assert_eq!(wpd_del_snap["action"], "android2rust_wpd_delete");
         assert_eq!(wpd_del_snap["restorable"], false);
 
-        // Non-restorable snapshots must be blocked with -32003 under ReadOnlyOnly, and rejected with -32602 under AllowMutating
+        // Non-restorable snapshots must be blocked with -32003 under ReadOnlyOnly and DryRunOnly (when dry_run != Some(true)), and rejected with -32602 under AllowMutating (or DryRunOnly with dry_run=true)
         for snap in [run_snap, wpd_del_snap] {
             let ro_block = handle_jsonrpc_request_with_policy(
                 &json!({
@@ -3026,6 +3037,30 @@ mod tests {
             .unwrap();
             assert_eq!(ro_block["error"]["code"], -32003);
 
+            let dry_no_flag_block = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3031,
+                    "method": "guap/rollback",
+                    "params": { "snapshot": snap }
+                }),
+                PolicyMode::DryRunOnly,
+            )
+            .unwrap();
+            assert_eq!(dry_no_flag_block["error"]["code"], -32003);
+
+            let dry_with_flag_nr = handle_jsonrpc_request_with_policy(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3032,
+                    "method": "guap/rollback",
+                    "params": { "snapshot": snap, "dry_run": true }
+                }),
+                PolicyMode::DryRunOnly,
+            )
+            .unwrap();
+            assert_eq!(dry_with_flag_nr["error"]["code"], -32602);
+
             let nr_reject = handle_jsonrpc_request_with_policy(
                 &json!({
                     "jsonrpc": "2.0",
@@ -3038,6 +3073,55 @@ mod tests {
             .unwrap();
             assert_eq!(nr_reject["error"]["code"], -32602);
         }
+
+        // Malformed/missing params under ReadOnlyOnly and DryRunOnly (dry_run != Some(true)) must yield -32003 before -32602
+        let ro_malformed_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3041,
+                "method": "guap/rollback",
+                "params": { "snapshot": "malformed", "dry_run": "bad" }
+            }),
+            PolicyMode::ReadOnlyOnly,
+        )
+        .unwrap();
+        assert_eq!(ro_malformed_rb["error"]["code"], -32003);
+
+        let dry_empty_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3042,
+                "method": "guap/rollback",
+                "params": {}
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_empty_rb["error"]["code"], -32003);
+
+        let dry_malformed_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3043,
+                "method": "guap/rollback",
+                "params": { "snapshot": "malformed", "dry_run": "bad" }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_malformed_rb["error"]["code"], -32003);
+
+        let dry_missing_snap_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3044,
+                "method": "guap/rollback",
+                "params": { "dry_run": true }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_missing_snap_rb["error"]["code"], -32602);
 
         // Restorable snapshot policy matrix
         let rep_preview = handle_jsonrpc_request_with_policy(
