@@ -9,6 +9,9 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 [![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/android2rust-win32)
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(13%20Tools)-purple.svg)](crates/android2rust-mcp)
 
+> [!WARNING]
+> **Status: Active Development — Not Ready for Public Use** — `android2rust` is currently under active development; APIs, CLI flags, and packaging formats are subject to change and are not yet ready for production or public use.
+
 **Ready-to-submit WinGet & Homebrew manifests live in [`packaging/`](packaging/README.md).**
 
 **`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It ships **two specialized pure-Rust GUIs** sharing the same core engine:
