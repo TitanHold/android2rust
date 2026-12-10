@@ -2,6 +2,7 @@ name: Bug Report
 description: Report a bug in the Win32 GUI, Iced GUI, CLI, Forensics Inspector, or MCP server
 title: "[Bug]: "
 labels: ["bug"]
+assignees: ["adpaolucci"]
 body:
   - type: dropdown
     id: component

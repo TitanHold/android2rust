@@ -2,6 +2,7 @@ name: Feature Request
 description: Suggest a new ADB/Fastboot capability, forensic parser, preset, UI enhancement, or MCP tool
 title: "[Feature]: "
 labels: ["enhancement"]
+assignees: ["adpaolucci"]
 body:
   - type: textarea
     id: summary
