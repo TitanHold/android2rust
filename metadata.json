@@ -2,7 +2,7 @@
   "name": "Android2Rust Management & Forensics Console",
   "version": "0.1.0",
   "description": "100% pure-Rust native Win32 (WinSafe) & cross-platform Iced ADB/Fastboot GUI wrapper, device orchestrator, offline Android forensics workstation, CLI, and MCP server.",
-  "repository": "https://github.com/adpaolucci/android2rust",
+  "repository": "https://github.com/TitanHold/android2rust",
   "homepage": "https://guap.ca/android2rust/",
   "license": "Apache-2.0",
   "binaries": [

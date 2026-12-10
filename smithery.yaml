@@ -3,7 +3,7 @@
 name: android2rust-mcp
 version: "0.1.0"
 description: "100% pure-Rust ADB & Fastboot GUI wrapper, device orchestrator, offline APK/.ab/SQLite forensics workstation, .a2r/.bat/.ps1/.sh exporter, and stdio MCP server"
-repository: "https://github.com/adpaolucci/android2rust"
+repository: "https://github.com/TitanHold/android2rust"
 license: "Apache-2.0"
 
 entrypoint:

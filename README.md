@@ -1,9 +1,9 @@
 # `android2rust` — Pure-Rust Native Win32 & Cross-Platform Iced ADB/Fastboot GUI, Offline Forensics Workstation, CLI & MCP Server
 
-Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/android2rust/**](https://guap.ca/android2rust/) • [**Project Wiki**](https://github.com/adpaolucci/android2rust/wiki)
+Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/android2rust/**](https://guap.ca/android2rust/) • [**Project Wiki**](https://github.com/TitanHold/android2rust/wiki)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/adpaolucci/android2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/adpaolucci/android2rust/actions/workflows/ci.yml)
+[![CI](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
 [![Architecture: 8 Crates](https://img.shields.io/badge/Workspace-8%20Crates-emerald.svg)](Cargo.toml)
 [![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/android2rust-win32)
@@ -180,4 +180,4 @@ Informed by public forensic-parser vulnerability disclosures (such as Signal's A
 
 Licensed under the [Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)).
 
-Explore the full [**Project Wiki**](https://github.com/adpaolucci/android2rust/wiki) ([WPD/MTP Mobile File Search](https://github.com/adpaolucci/android2rust/wiki/WPD-MTP-Mobile-File-Search), [CLI Reference](https://github.com/adpaolucci/android2rust/wiki/CLI-Reference), [MCP Server Guide](https://github.com/adpaolucci/android2rust/wiki/MCP-Server-Guide)).
+Explore the full [**Project Wiki**](https://github.com/TitanHold/android2rust/wiki) ([WPD/MTP Mobile File Search](https://github.com/TitanHold/android2rust/wiki/WPD-MTP-Mobile-File-Search), [CLI Reference](https://github.com/TitanHold/android2rust/wiki/CLI-Reference), [MCP Server Guide](https://github.com/TitanHold/android2rust/wiki/MCP-Server-Guide)).

@@ -5,11 +5,11 @@ PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: adpaolucci
 PublisherUrl: https://github.com/adpaolucci
-PublisherSupportUrl: https://github.com/adpaolucci/android2rust/issues
+PublisherSupportUrl: https://github.com/TitanHold/android2rust/issues
 PackageName: Android2Rust
 PackageUrl: https://guap.ca/android2rust/
 License: Apache-2.0
-LicenseUrl: https://github.com/adpaolucci/android2rust/blob/main/LICENSE
+LicenseUrl: https://github.com/TitanHold/android2rust/blob/main/LICENSE
 Copyright: Copyright (c) 2026 adpaolucci
 ShortDescription: 100% pure-Rust native Win32 (WinSafe) & Iced ADB/Fastboot GUI wrapper, offline Android forensics workstation, CLI, and MCP server.
 Description: >-
@@ -30,9 +30,9 @@ Tags:
   - cli
   - gui
   - mcp
-ReleaseNotesUrl: https://github.com/adpaolucci/android2rust/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/TitanHold/android2rust/releases/tag/v0.1.0
 Documentations:
   - DocumentLabel: Project Wiki
-    DocumentUrl: https://github.com/adpaolucci/android2rust/wiki
+    DocumentUrl: https://github.com/TitanHold/android2rust/wiki
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0
