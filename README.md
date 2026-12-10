@@ -154,7 +154,7 @@ Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: 
 Requires Rust `1.89+` (2024 edition).
 
 ```powershell
-git clone https://github.com/adpaolucci/android2rust.git
+git clone https://github.com/TitanHold/android2rust.git
 cd android2rust
 cargo test --workspace
 cargo build --workspace --release
