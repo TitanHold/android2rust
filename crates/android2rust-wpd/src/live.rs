@@ -49,6 +49,7 @@ struct ComGuard {
 
 impl ComGuard {
     fn init_mta() -> Result<Self, WpdError> {
+        // SAFETY: `CoInitializeEx` initializes COM on the calling thread with `COINIT_MULTITHREADED` and no reserved pointer.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self { should_uninit: true })
@@ -66,6 +67,7 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: Paired 1:1 with a successful `S_OK`/`S_FALSE` `CoInitializeEx` on the calling thread.
             unsafe {
                 CoUninitialize();
             }
@@ -80,6 +82,7 @@ impl CoTaskMemPwstr {
         if self.0.is_null() {
             String::new()
         } else {
+            // SAFETY: `self.0` is a non-null NUL-terminated UTF-16 `CoTaskMemAlloc` string returned by WPD COM APIs.
             unsafe { self.0.to_string().unwrap_or_default() }
         }
     }
@@ -88,6 +91,7 @@ impl CoTaskMemPwstr {
 impl Drop for CoTaskMemPwstr {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated on the COM task allocator heap and is freed once on drop before nulling.
             unsafe {
                 CoTaskMemFree(Some(self.0.0 as *const c_void));
             }
@@ -108,6 +112,7 @@ impl Drop for CoTaskMemPwstrVec {
     fn drop(&mut self) {
         for ptr in &mut self.0 {
             if !ptr.is_null() {
+                // SAFETY: Each non-null `PWSTR` slot was allocated by WPD via `CoTaskMemAlloc` and is freed once before nulling.
                 unsafe {
                     CoTaskMemFree(Some(ptr.0 as *const c_void));
                 }
@@ -121,6 +126,7 @@ struct PropVariantGuard(PROPVARIANT);
 
 impl Drop for PropVariantGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an initialized `PROPVARIANT` owned by `PropVariantGuard` and cleared once on drop.
         unsafe {
             let _ = PropVariantClear(&mut self.0);
         }
@@ -133,12 +139,15 @@ struct OpenDeviceGuard {
 
 impl OpenDeviceGuard {
     fn open(pnp_device_id: &str, writable: bool) -> Result<Self, WpdError> {
+        // SAFETY: COM is initialized on the calling thread; `CoCreateInstance` creates an in-proc `PortableDevice` COM object.
         let device: IPortableDevice =
             unsafe { CoCreateInstance(&PortableDevice, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
+        // SAFETY: COM is initialized on the calling thread; `CoCreateInstance` creates an in-proc `PortableDeviceValues` COM object.
         let client_info: IPortableDeviceValues =
             unsafe { CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
 
         let app_name = HSTRING::from("android2rust-wpd");
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and all `PROPERTYKEY`/`HSTRING` arguments are valid.
         unsafe {
             client_info
                 .SetStringValue(&WPD_CLIENT_NAME, &app_name)
@@ -165,17 +174,20 @@ impl OpenDeviceGuard {
         }
 
         let dev_hstr = HSTRING::from(pnp_device_id);
+        // SAFETY: `device` and `client_info` are valid WPD COM interfaces and `dev_hstr` is a valid `HSTRING` PnP ID.
         unsafe { device.Open(&dev_hstr, &client_info) }.map_err(map_win_err)?;
         Ok(Self { device })
     }
 
     fn content(&self) -> Result<IPortableDeviceContent, WpdError> {
+        // SAFETY: `self.device` is an opened `IPortableDevice` COM interface.
         unsafe { self.device.Content() }.map_err(map_win_err)
     }
 }
 
 impl Drop for OpenDeviceGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.device` was opened in `OpenDeviceGuard::open` and is closed once when the guard drops.
         unsafe {
             let _ = self.device.Close();
         }
@@ -196,14 +208,17 @@ fn map_win_err(err: windows::core::Error) -> WpdError {
 fn read_manager_string(
     mgr: &IPortableDeviceManager,
     dev_id: &HSTRING,
+    // SAFETY: Function pointer signature for two-call WPD `IPortableDeviceManager::GetDevice*` UTF-16 buffer queries.
     getter: unsafe fn(&IPortableDeviceManager, PCWSTR, PWSTR, *mut u32) -> windows::core::Result<()>,
 ) -> String {
     let mut len: u32 = 0;
+    // SAFETY: `mgr` is a valid `IPortableDeviceManager`, `dev_id` is NUL-terminated UTF-16, and null `PWSTR` queries the required `u16` length into `len`.
     let res = unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR::null(), &mut len) };
     if res.is_err() || len == 0 {
         return String::new();
     }
     let mut buf: Vec<u16> = vec![0u16; len as usize];
+    // SAFETY: `buf` is allocated with `len` writable `u16` code units matching the size returned by the first call.
     if unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR(buf.as_mut_ptr()), &mut len) }.is_err() {
         return String::new();
     }
@@ -213,6 +228,7 @@ fn read_manager_string(
 
 fn enum_child_ids(content: &IPortableDeviceContent, parent_id: &str) -> Result<Vec<String>, WpdError> {
     let parent_h = HSTRING::from(parent_id);
+    // SAFETY: `content` is a valid `IPortableDeviceContent` COM interface and `parent_h` is a valid object ID `HSTRING`.
     let enum_ids: IEnumPortableDeviceObjectIDs =
         unsafe { content.EnumObjects(0, &parent_h, None) }.map_err(map_win_err)?;
 
@@ -220,6 +236,7 @@ fn enum_child_ids(content: &IPortableDeviceContent, parent_id: &str) -> Result<V
     loop {
         let mut batch = CoTaskMemPwstrVec::new(64);
         let mut fetched: u32 = 0;
+        // SAFETY: `enum_ids` is valid, `batch.0` is a 64-slot `PWSTR` slice freed on drop, and `fetched` is a valid out-pointer.
         let hr = unsafe { enum_ids.Next(&mut batch.0, &mut fetched) };
         if hr.is_err() {
             return Err(map_win_err(windows::core::Error::from(hr)));
@@ -229,6 +246,7 @@ fn enum_child_ids(content: &IPortableDeviceContent, parent_id: &str) -> Result<V
         }
         for ptr in batch.0.iter().take(fetched as usize) {
             if !ptr.is_null() {
+                // SAFETY: `ptr` is a non-null NUL-terminated UTF-16 string returned by `IEnumPortableDeviceObjectIDs::Next`.
                 let s = unsafe { ptr.to_string().unwrap_or_default() };
                 if !s.is_empty() {
                     out.push(s);
@@ -243,6 +261,7 @@ fn enum_child_ids(content: &IPortableDeviceContent, parent_id: &str) -> Result<V
 }
 
 fn build_object_keys() -> Result<IPortableDeviceKeyCollection, WpdError> {
+    // SAFETY: COM is initialized on the calling thread; `CoCreateInstance` creates an in-proc `PortableDeviceKeyCollection`.
     let keys: IPortableDeviceKeyCollection =
         unsafe { CoCreateInstance(&PortableDeviceKeyCollection, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
     for key in [
@@ -259,12 +278,14 @@ fn build_object_keys() -> Result<IPortableDeviceKeyCollection, WpdError> {
         &WPD_STORAGE_CAPACITY,
         &WPD_STORAGE_FREE_SPACE_IN_BYTES,
     ] {
+        // SAFETY: `keys` is a valid `IPortableDeviceKeyCollection` and `key` references a static `PROPERTYKEY`.
         unsafe { keys.Add(key) }.map_err(map_win_err)?;
     }
     Ok(keys)
 }
 
 fn get_opt_string(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<String> {
+    // SAFETY: `vals` and `key` are valid; any returned `CoTaskMemAlloc` `PWSTR` is immediately wrapped in `CoTaskMemPwstr`.
     let pwstr = unsafe { vals.GetStringValue(key) }.ok()?;
     let guard = CoTaskMemPwstr(pwstr);
     let s = guard.into_string();
@@ -272,10 +293,14 @@ fn get_opt_string(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<Str
 }
 
 fn get_opt_u64(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<u64> {
+    // SAFETY: `vals` is a valid `IPortableDeviceValues` COM interface and `key` is a valid `PROPERTYKEY`.
     if let Ok(v) = unsafe { vals.GetUnsignedLargeIntegerValue(key) } {
         return Some(v);
     }
-    let pv = PropVariantGuard(unsafe { vals.GetValue(key) }.ok()?);
+    // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard` for cleanup.
+    let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
+    let pv = PropVariantGuard(raw_pv);
+    // SAFETY: `pv.0` is a valid `PROPVARIANT` from `GetValue`, and union members are read only on matching `vt`.
     unsafe {
         let vt = pv.0.Anonymous.Anonymous.vt;
         if vt == VT_UI8 {
@@ -293,11 +318,15 @@ fn get_opt_u64(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<u64> {
 }
 
 fn get_opt_guid(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<GUID> {
+    // SAFETY: `vals` is a valid `IPortableDeviceValues` COM interface and `key` is a valid `PROPERTYKEY`.
     unsafe { vals.GetGuidValue(key) }.ok()
 }
 
 fn get_opt_bool(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<bool> {
-    let pv = PropVariantGuard(unsafe { vals.GetValue(key) }.ok()?);
+    // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard`.
+    let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
+    let pv = PropVariantGuard(raw_pv);
+    // SAFETY: `pv.0` is an initialized `PROPVARIANT`, and `boolVal` is read only when `vt == VT_BOOL`.
     unsafe {
         let vt = pv.0.Anonymous.Anonymous.vt;
         if vt == VT_BOOL {
@@ -309,7 +338,10 @@ fn get_opt_bool(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<bool>
 }
 
 fn get_opt_datetime(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<DateTime<Utc>> {
-    let pv = PropVariantGuard(unsafe { vals.GetValue(key) }.ok()?);
+    // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard`.
+    let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
+    let pv = PropVariantGuard(raw_pv);
+    // SAFETY: `pv.0` is an initialized `PROPVARIANT`, and each union field (`date`, `filetime`, `pwszVal`, `bstrVal`) is accessed only when `vt` matches.
     unsafe {
         let vt = pv.0.Anonymous.Anonymous.vt;
         if vt == VT_DATE {
@@ -399,17 +431,21 @@ fn map_wpd_content_type(guid: Option<GUID>, filename: &str, is_folder: bool) -> 
 impl MtpDeviceSource for LiveWpdSource {
     fn list_devices(&self) -> Result<Vec<WpdDeviceInfo>, WpdError> {
         let _com = ComGuard::init_mta()?;
+        // SAFETY: COM is initialized via `_com`; `CoCreateInstance` instantiates `PortableDeviceManager`.
         let mgr: IPortableDeviceManager =
             unsafe { CoCreateInstance(&PortableDeviceManager, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
+        // SAFETY: `mgr` is a valid `IPortableDeviceManager` COM interface.
         let _ = unsafe { mgr.RefreshDeviceList() };
 
         let mut count: u32 = 0;
+        // SAFETY: Passing a null `PWSTR` array queries the connected portable device count into `count`.
         unsafe { mgr.GetDevices(std::ptr::null_mut(), &mut count) }.map_err(map_win_err)?;
         if count == 0 {
             return Ok(Vec::new());
         }
 
         let mut ids = CoTaskMemPwstrVec::new(count as usize);
+        // SAFETY: `ids.0` has `count` writable `PWSTR` slots freed on drop by `CoTaskMemPwstrVec`.
         unsafe { mgr.GetDevices(ids.0.as_mut_ptr(), &mut count) }.map_err(map_win_err)?;
 
         let mut devices = Vec::with_capacity(count as usize);
@@ -417,6 +453,7 @@ impl MtpDeviceSource for LiveWpdSource {
             if ptr.is_null() {
                 continue;
             }
+            // SAFETY: `ptr` is a non-null NUL-terminated UTF-16 PnP ID string populated by `GetDevices`.
             let id_str = unsafe { ptr.to_string().unwrap_or_default() };
             if id_str.is_empty() {
                 continue;
@@ -429,26 +466,31 @@ impl MtpDeviceSource for LiveWpdSource {
             let mut storages = Vec::new();
             if let Ok(guard) = OpenDeviceGuard::open(&id_str, false)
                 && let Ok(content) = guard.content()
-                && let Ok(props) = unsafe { content.Properties() }
-                && let Ok(keys) = build_object_keys()
-                && let Ok(top_ids) = enum_child_ids(&content, "DEVICE")
             {
-                for child_id in top_ids {
-                    let child_h = HSTRING::from(child_id.as_str());
-                    if let Ok(vals) = unsafe { props.GetValues(&child_h, &keys) } {
-                        let cat = get_opt_guid(&vals, &WPD_FUNCTIONAL_OBJECT_CATEGORY);
-                        if cat == Some(WPD_FUNCTIONAL_CATEGORY_STORAGE) {
-                            let name = get_opt_string(&vals, &WPD_OBJECT_NAME).unwrap_or_else(|| child_id.clone());
-                            let fs = get_opt_string(&vals, &WPD_STORAGE_FILE_SYSTEM_TYPE).unwrap_or_default();
-                            let cap = get_opt_u64(&vals, &WPD_STORAGE_CAPACITY);
-                            let free = get_opt_u64(&vals, &WPD_STORAGE_FREE_SPACE_IN_BYTES);
-                            storages.push(WpdStorageInfo {
-                                object_id: child_id,
-                                name,
-                                file_system: fs,
-                                capacity_bytes: cap,
-                                free_bytes: free,
-                            });
+                // SAFETY: `content` is a valid `IPortableDeviceContent` COM interface from the open device.
+                let props_res = unsafe { content.Properties() };
+                if let Ok(props) = props_res
+                    && let Ok(keys) = build_object_keys()
+                    && let Ok(top_ids) = enum_child_ids(&content, "DEVICE")
+                {
+                    for child_id in top_ids {
+                        let child_h = HSTRING::from(child_id.as_str());
+                        // SAFETY: `props` and `keys` are valid WPD COM interfaces and `child_h` is a valid object ID `HSTRING`.
+                        if let Ok(vals) = unsafe { props.GetValues(&child_h, &keys) } {
+                            let cat = get_opt_guid(&vals, &WPD_FUNCTIONAL_OBJECT_CATEGORY);
+                            if cat == Some(WPD_FUNCTIONAL_CATEGORY_STORAGE) {
+                                let name = get_opt_string(&vals, &WPD_OBJECT_NAME).unwrap_or_else(|| child_id.clone());
+                                let fs = get_opt_string(&vals, &WPD_STORAGE_FILE_SYSTEM_TYPE).unwrap_or_default();
+                                let cap = get_opt_u64(&vals, &WPD_STORAGE_CAPACITY);
+                                let free = get_opt_u64(&vals, &WPD_STORAGE_FREE_SPACE_IN_BYTES);
+                                storages.push(WpdStorageInfo {
+                                    object_id: child_id,
+                                    name,
+                                    file_system: fs,
+                                    capacity_bytes: cap,
+                                    free_bytes: free,
+                                });
+                            }
                         }
                     }
                 }
@@ -471,6 +513,7 @@ impl MtpDeviceSource for LiveWpdSource {
 
     fn list_objects(&self, device_id: &str, max_objects: Option<usize>) -> Result<Vec<WpdObjectEntry>, WpdError> {
         let _com = ComGuard::init_mta()?;
+        // SAFETY: COM is initialized via `_com`; `CoCreateInstance` instantiates `PortableDeviceManager`.
         let mgr: IPortableDeviceManager =
             unsafe { CoCreateInstance(&PortableDeviceManager, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
         let dev_h = HSTRING::from(device_id);
@@ -483,9 +526,11 @@ impl MtpDeviceSource for LiveWpdSource {
 
         let guard = OpenDeviceGuard::open(device_id, false)?;
         let content = guard.content()?;
+        // SAFETY: `content` is a valid `IPortableDeviceContent` COM interface.
         let props: IPortableDeviceProperties = unsafe { content.Properties() }.map_err(map_win_err)?;
         let keys = build_object_keys()?;
 
+        // SAFETY: `WPD_DEVICE_OBJECT_ID` is a static NUL-terminated UTF-16 `PCWSTR` constant in `windows`.
         let root_id = unsafe {
             WPD_DEVICE_OBJECT_ID
                 .to_string()
@@ -511,6 +556,7 @@ impl MtpDeviceSource for LiveWpdSource {
                     continue;
                 }
                 let obj_h = HSTRING::from(obj_id.as_str());
+                // SAFETY: `props` and `keys` are valid WPD COM interfaces and `obj_h` is a valid object ID `HSTRING`.
                 let Ok(vals) = (unsafe { props.GetValues(&obj_h, &keys) }) else {
                     continue;
                 };
@@ -597,11 +643,13 @@ impl MtpDeviceSource for LiveWpdSource {
         let _com = ComGuard::init_mta()?;
         let guard = OpenDeviceGuard::open(device_id, false)?;
         let content = guard.content()?;
+        // SAFETY: `content` is a valid `IPortableDeviceContent` COM interface.
         let resources = unsafe { content.Transfer() }.map_err(map_win_err)?;
 
         let obj_h = HSTRING::from(object_id);
         let mut opt_buf_size: u32 = 0;
         let mut stream_opt = None;
+        // SAFETY: `resources` is a valid `IPortableDeviceResources`, `obj_h` is a valid `HSTRING`, and `opt_buf_size`/`stream_opt` are valid stack out-parameters.
         unsafe {
             resources.GetStream(
                 &obj_h,
@@ -624,6 +672,7 @@ impl MtpDeviceSource for LiveWpdSource {
 
         loop {
             let mut bytes_read: u32 = 0;
+            // SAFETY: `stream` is a valid `IStream`, `buf` provides `chunk_size` writable bytes, and `bytes_read` is a valid out-pointer.
             let hr = unsafe {
                 stream.Read(
                     buf.as_mut_ptr() as *mut c_void,
@@ -659,12 +708,14 @@ impl MtpDeviceSource for LiveWpdSource {
         let _com = ComGuard::init_mta()?;
         let guard = OpenDeviceGuard::open(device_id, true)?;
         let content = guard.content()?;
+        // SAFETY: COM is initialized via `_com`; `CoCreateInstance` instantiates `PortableDevicePropVariantCollection`.
         let prop_col: IPortableDevicePropVariantCollection =
             unsafe { CoCreateInstance(&PortableDevicePropVariantCollection, None, CLSCTX_INPROC_SERVER) }
                 .map_err(map_win_err)?;
 
         let mut wide: Vec<u16> = object_id.encode_utf16().chain(std::iter::once(0)).collect();
         let mut pv = PROPVARIANT::default();
+        // SAFETY: `pv` borrows NUL-terminated `wide` only across `prop_col.Add(&pv)` (which deep-copies the `PROPVARIANT`) and resets `pv` to `VT_EMPTY`/null before `wide` drops; `content.Delete` deletes the single collected object ID without recursion.
         unsafe {
             {
                 let inner = &mut *pv.Anonymous.Anonymous;

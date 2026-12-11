@@ -102,7 +102,7 @@ def main():
             digest = sha256_file(asset_path)
             # Replace the sha256 line that follows the matching url line.
             pattern = re.compile(
-                r'(url "https://github.com/adpaolucci/'
+                r'(url "https://github\.com/(?:TitanHold|adpaolucci)/'
                 + re.escape(repo)
                 + r'/releases/download/[^"]+/'
                 + re.escape(name)
