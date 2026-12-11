@@ -10,7 +10,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(13%20Tools)-purple.svg)](crates/android2rust-mcp)
 
 > [!WARNING]
-> **Status: Active Development — Not Ready for Public Use** — `android2rust` is currently under active development; APIs, CLI flags, and packaging formats are subject to change and are not yet ready for production or public use.
+> **Status: Alpha — Active Development, Not Ready for Public Use** — `android2rust` is currently under active development; APIs, CLI flags, and packaging formats are subject to change and are not yet ready for production or public use. Beta builds are planned for Q1 2027.
 
 **Ready-to-submit WinGet & Homebrew manifests live in [`packaging/`](packaging/README.md).**
 
