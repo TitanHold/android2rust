@@ -800,3 +800,29 @@ fn manifest_detects_test_only_network_config_exported_and_caps_abx_timeline() {
     let abx_rep = inspect_artifact(&abx_path, &opts).unwrap();
     assert_eq!(abx_rep.timeline.len(), 5);
 }
+
+#[test]
+fn parse_zip_central_directory_and_inspect_short_zip_do_not_panic() {
+    for len in 0..=21 {
+        let mut buf = vec![0u8; len];
+        if len >= 4 {
+            buf[0..4].copy_from_slice(b"PK\x05\x06");
+        }
+        assert!(
+            parse_zip_central_directory(&buf).is_none(),
+            "short buffer of len {len} must return None without panicking"
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    for (name, bytes) in [
+        ("empty.apk", &b""[..]),
+        ("tiny.apk", &b"PK\x05\x06"[..]),
+        ("short21.zip", &b"PK\x03\x0412345678901234567"[..]),
+    ] {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        let rep = inspect_artifact(&p, &ForensicOptions::default()).unwrap();
+        assert_eq!(rep.total_bytes, bytes.len() as u64);
+    }
+}

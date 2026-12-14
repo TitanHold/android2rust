@@ -106,7 +106,7 @@ def main():
                 + re.escape(repo)
                 + r'/releases/download/[^"]+/'
                 + re.escape(name)
-                + r'"\n\s*sha256 ")[0-9a-f]{64}(")',
+                + r'"\n\s*sha256 ")[0-9A-Fa-f]{64}(")',
                 re.MULTILINE,
             )
             text, n = pattern.subn(r"\g<1>" + digest + r"\g<2>", text)
@@ -133,7 +133,7 @@ def main():
             text = f.read()
         digest = sha256_file(os.path.join(assets_dir, cfg["winget"]))
         text = re.sub(
-            r"(InstallerSha256:\s*)[0-9a-f]{64}",
+            r"(InstallerSha256:\s*)[0-9A-Fa-f]{64}",
             r"\g<1>" + digest,
             text,
         )
