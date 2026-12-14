@@ -205,6 +205,15 @@ fn execute_job_internal(
     cancel: &CancelToken,
     mut emit: impl FnMut(RunnerEvent),
 ) -> Result<RunResult> {
+    let validation_errors: Vec<String> = validate_job(job)
+        .into_iter()
+        .filter(|f| f.severity == android2rust_core::ValidationSeverity::Error)
+        .map(|f| format!("[{}] {}", f.code, f.message))
+        .collect();
+    if !validation_errors.is_empty() {
+        return Err(anyhow!("Job validation failed: {}", validation_errors.join("; ")));
+    }
+
     let (_, args) = build_args(job);
     let command_line = format_command_line(job);
     let started_at = Utc::now().to_rfc3339();
@@ -1013,6 +1022,21 @@ mod tests {
         let err_res = finished.unwrap();
         assert_eq!(err_res.exit_code, 1);
         assert!(err_res.status_info.short_label.contains("Forensic Inspection Error"));
+
+        // Invalid job (ValidationSeverity::Error) must be rejected before execution
+        let bad_fb = AndroidJob {
+            name: "Bad Fastboot Boot".to_string(),
+            tool: ToolFamily::Fastboot,
+            operation: AndroidOperation::FastbootBoot,
+            source_path: "boot.img".to_string(),
+            extra_args: vec!["-w".to_string()],
+            ..Default::default()
+        };
+        let err = run_job_blocking(&bad_fb, None, &CancelToken::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("DISALLOWED_EXTRA_ARGS"),
+            "expected validation failure, got: {err}"
+        );
     }
 
     #[test]

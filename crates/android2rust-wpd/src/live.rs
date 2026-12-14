@@ -686,6 +686,13 @@ impl MtpDeviceSource for LiveWpdSource {
             if bytes_read == 0 {
                 break;
             }
+            let read_len = bytes_read as usize;
+            if read_len > buf.len() {
+                return Err(WpdError::ComError(format!(
+                    "WPD IStream::Read returned {read_len} bytes exceeding buffer length {}",
+                    buf.len()
+                )));
+            }
             let next_total = total.saturating_add(u64::from(bytes_read));
             if let Some(cap) = max_bytes
                 && next_total > cap
@@ -694,7 +701,7 @@ impl MtpDeviceSource for LiveWpdSource {
                     "object '{object_id}' exceeds max_copy_bytes limit ({cap} bytes)"
                 )));
             }
-            writer.write_all(&buf[..bytes_read as usize])?;
+            writer.write_all(&buf[..read_len])?;
             total = next_total;
             if hr == S_FALSE {
                 break;

@@ -11,7 +11,7 @@ Usage:
 
 It rewrites:
     packaging/homebrew/<repo>.rb
-    packaging/winget/manifests/a/adpaolucci/<repo>/<version>/adpaolucci.<repo>.installer.yaml
+    packaging/winget/manifests/t/TitanHold/<repo>/<version>/TitanHold.<repo>.installer.yaml
 
 Exit status is non-zero if any expected asset is missing.
 """
@@ -118,13 +118,13 @@ def main():
         print("Updated", formula)
 
     # WinGet installer manifest
-    winget_base = os.path.join(root, "packaging", "winget", "manifests", "a", "adpaolucci", repo)
-    installer = os.path.join(winget_base, version, f"adpaolucci.{repo}.installer.yaml")
+    winget_base = os.path.join(root, "packaging", "winget", "manifests", "t", "TitanHold", repo)
+    installer = os.path.join(winget_base, version, f"TitanHold.{repo}.installer.yaml")
     if not os.path.isfile(installer) and os.path.isdir(winget_base):
         candidates = [
-            os.path.join(winget_base, entry, f"adpaolucci.{repo}.installer.yaml")
+            os.path.join(winget_base, entry, f"TitanHold.{repo}.installer.yaml")
             for entry in sorted(os.listdir(winget_base))
-            if os.path.isfile(os.path.join(winget_base, entry, f"adpaolucci.{repo}.installer.yaml"))
+            if os.path.isfile(os.path.join(winget_base, entry, f"TitanHold.{repo}.installer.yaml"))
         ]
         if len(candidates) == 1:
             installer = candidates[0]

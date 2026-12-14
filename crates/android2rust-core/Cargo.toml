@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Core job schema, ADB/Fastboot command builder & parser, validator, status decoder, pure-Rust APK/.ab/SQLite forensics, presets, and profile store for android2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 thiserror.workspace = true
