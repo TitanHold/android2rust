@@ -855,28 +855,34 @@ pub(super) struct ZipEntryMeta {
 }
 
 fn parse_zip_central_directory(bytes: &[u8]) -> Option<(Vec<ZipEntryMeta>, usize)> {
+    if bytes.len() < 22 {
+        return None;
+    }
     // Locate EOCD PK\x05\x06 within last 66KB
     let min_pos = bytes.len().saturating_sub(65_557);
     let mut eocd_pos = None;
-    for i in (min_pos..=bytes.len().saturating_sub(22)).rev() {
-        if &bytes[i..i + 4] == b"PK\x05\x06" {
+    for i in (min_pos..=bytes.len() - 22).rev() {
+        if bytes.get(i..i + 4) == Some(b"PK\x05\x06".as_slice()) {
             eocd_pos = Some(i);
             break;
         }
     }
     let eocd = eocd_pos?;
-    let total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
-    let cd_offset =
-        u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as usize;
+    let total_entries = u16::from_le_bytes(bytes.get(eocd + 10..eocd + 12)?.try_into().ok()?) as usize;
+    let cd_offset = u32::from_le_bytes(bytes.get(eocd + 16..eocd + 20)?.try_into().ok()?) as usize;
 
-    if cd_offset > eocd || (total_entries > 0 && bytes.get(cd_offset..cd_offset + 4) != Some(b"PK\x01\x02".as_slice()))
+    if cd_offset > eocd
+        || (total_entries > 0
+            && cd_offset.checked_add(4).and_then(|end| bytes.get(cd_offset..end)) != Some(b"PK\x01\x02".as_slice()))
     {
         return None;
     }
 
     let mut pos = cd_offset;
     let mut out = Vec::with_capacity(total_entries.min(4096));
-    while pos + 46 <= bytes.len() && &bytes[pos..pos + 4] == b"PK\x01\x02" {
+    while pos.checked_add(46).is_some_and(|end| end <= bytes.len())
+        && bytes.get(pos..pos + 4) == Some(b"PK\x01\x02".as_slice())
+    {
         let method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);
         let mod_time = u16::from_le_bytes([bytes[pos + 12], bytes[pos + 13]]);
         let mod_date = u16::from_le_bytes([bytes[pos + 14], bytes[pos + 15]]);
@@ -889,10 +895,13 @@ fn parse_zip_central_directory(bytes: &[u8]) -> Option<(Vec<ZipEntryMeta>, usize
         let local_offset =
             u32::from_le_bytes([bytes[pos + 42], bytes[pos + 43], bytes[pos + 44], bytes[pos + 45]]) as usize;
 
-        if pos + 46 + name_len > bytes.len() {
+        let Some(name_end) = pos.checked_add(46).and_then(|p| p.checked_add(name_len)) else {
+            break;
+        };
+        if name_end > bytes.len() {
             break;
         }
-        let name = String::from_utf8_lossy(&bytes[pos + 46..pos + 46 + name_len]).into_owned();
+        let name = String::from_utf8_lossy(&bytes[pos + 46..name_end]).into_owned();
         out.push(ZipEntryMeta {
             name,
             method,
