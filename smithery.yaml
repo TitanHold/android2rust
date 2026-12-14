@@ -35,3 +35,9 @@ tools:
     description: "Execute an ADB, Fastboot, or forensic job (with optional case provenance and ab_password) enforcing strict confirmation checks for destructive operations."
   - name: android2rust_report
     description: "Generate self-contained offline HTML, JSON, Markdown, or chronological CSV/JSONL timeline audit reports from an artifact, log file, or validated dry-run job."
+  - name: android2rust_wpd_devices
+    description: "Enumerate connected MTP/WPD mobile devices (or offline directory fixtures) via Windows Portable Devices."
+  - name: android2rust_mobile_file_search
+    description: "Search files across MTP/WPD devices or offline directories with optional policy-gated copy-out and forensic custody export."
+  - name: android2rust_wpd_delete
+    description: "Delete a file on a connected MTP/WPD device (irreversible, policy-gated; requires AllowMutating + confirm_destructive=true)."
