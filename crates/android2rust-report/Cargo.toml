@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Self-contained offline HTML, JSON, and Markdown audit report generator and artifact/log importer for android2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 android2rust-core.workspace = true
 android2rust-runner.workspace = true

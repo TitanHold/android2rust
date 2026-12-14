@@ -24,6 +24,9 @@ description = "100% pure-Rust native Win32 (WinSafe) & cross-platform Iced ADB/F
 keywords = ["android", "adb", "fastboot", "forensics", "mcp"]
 categories = ["command-line-utilities", "gui", "development-tools"]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 android2rust-core = { path = "crates/android2rust-core" }
 android2rust-runner = { path = "crates/android2rust-runner" }

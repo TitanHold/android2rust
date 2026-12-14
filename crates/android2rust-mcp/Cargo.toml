@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Model Context Protocol (MCP) JSON-RPC 2.0 stdio server for android2rust"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "android2rust-mcp"
 path = "src/main.rs"

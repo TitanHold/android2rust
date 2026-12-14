@@ -628,8 +628,15 @@ impl AndroidJob {
             }
             AndroidOperation::RestoreAb => reasons.push("adb restore (overwrites app data)".to_string()),
             AndroidOperation::Sideload => reasons.push("adb sideload (flashes OTA update ZIP)".to_string()),
-            AndroidOperation::UninstallPackage if !self.package_opts.keep_data => {
-                reasons.push("adb uninstall (removes package & app data)".to_string());
+            AndroidOperation::UninstallPackage => {
+                if self.package_opts.keep_data {
+                    reasons.push("adb uninstall -k (removes package, keeping data)".to_string());
+                } else {
+                    reasons.push("adb uninstall (removes package & app data)".to_string());
+                }
+            }
+            AndroidOperation::DisablePackage => {
+                reasons.push("adb shell pm disable-user (disables installed package)".to_string());
             }
             AndroidOperation::Logcat
                 if self.logcat_opts.clear_first
@@ -651,6 +658,18 @@ impl AndroidJob {
             )
         {
             reasons.push("fastboot -w (wipe userdata & cache)".to_string());
+        }
+
+        for arg in &self.extra_args {
+            for tok in arg.split_whitespace() {
+                let lower = tok.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "-w" | "--wipe" | "erase" | "format" | "flash" | "oem" | "flashing"
+                ) {
+                    reasons.push(format!("extra_args contains destructive token '{tok}'"));
+                }
+            }
         }
         reasons
     }
@@ -675,7 +694,31 @@ mod tests {
         job.fastboot_opts.wipe_userdata = false;
         assert!(job.is_destructive());
         job.package_opts.keep_data = true;
-        assert!(!job.is_destructive());
+        assert!(job.is_destructive());
+        assert!(job.destructive_reasons()[0].contains("uninstall -k"));
+
+        job.operation = AndroidOperation::DisablePackage;
+        assert!(job.is_destructive());
+        assert!(job.destructive_reasons()[0].contains("disable-user"));
+
+        let fb_boot_wipe = AndroidJob {
+            operation: AndroidOperation::FastbootBoot,
+            tool: ToolFamily::Fastboot,
+            source_path: "boot.img".to_string(),
+            extra_args: vec!["-w".to_string()],
+            ..Default::default()
+        };
+        assert!(fb_boot_wipe.is_destructive());
+        assert!(fb_boot_wipe.destructive_reasons().iter().any(|r| r.contains("-w")));
+
+        let inspect_fmt = AndroidJob {
+            operation: AndroidOperation::InspectArtifact,
+            tool: ToolFamily::Forensics,
+            source_path: "app.apk".to_string(),
+            extra_args: vec!["--format".to_string(), "json".to_string()],
+            ..Default::default()
+        };
+        assert!(!inspect_fmt.is_destructive());
 
         job.operation = AndroidOperation::Shell;
         job.target_path = "pm clear com.example.app".to_string();

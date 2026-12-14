@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Cross-platform pure-Rust Iced 0.14 desktop management & Android forensics console (Linux, macOS, and Windows)"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "android2rust-iced"
 path = "src/main.rs"

@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Windows Portable Devices (WPD/MTP) File Search COM backend, offline directory/mock sources, path-safe copy-out, and guap-table/guap-export adapters for android2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 guap-table.workspace = true
 guap-export.workspace = true

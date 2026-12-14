@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Native zero-GPU Win32 desktop management & Android forensics console built on WinSafe"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "android2rust-win32"
 path = "src/main.rs"
