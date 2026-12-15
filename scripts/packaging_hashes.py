@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fill SHA-256 hashes into the Homebrew formula and WinGet installer manifest.
+"""Fill SHA-256 hashes into the Linux Homebrew formula and WinGet installer manifest.
 
 The manifests shipped in packaging/ are TEMPLATES: their sha256 / InstallerSha256
 fields are zeroed placeholders because the release artifacts do not exist at
 commit time. Run this script at release time, pointing it at a directory that
-contains the published release assets, to produce submittable manifests.
+contains the published Linux and Windows release assets, to produce submittable manifests.
+(macOS is currently not supported for the time being.)
 
 Usage:
     python scripts/packaging_hashes.py --repo mail2rust --version 3.5.0 --assets-dir ./dist
@@ -24,32 +25,24 @@ import sys
 ASSETS = {
     "mail2rust": {
         "homebrew": [
-            ("aarch64-apple-darwin", "mail2rust-aarch64-apple-darwin.tar.gz"),
-            ("x86_64-apple-darwin", "mail2rust-x86_64-apple-darwin.tar.gz"),
             ("x86_64-unknown-linux-gnu", "mail2rust-x86_64-unknown-linux-gnu.tar.gz"),
         ],
         "winget": "mail2rust-x86_64-pc-windows-msvc.zip",
     },
     "chrome2rust": {
         "homebrew": [
-            ("aarch64-apple-darwin", "chrome2rust-aarch64-apple-darwin.tar.gz"),
-            ("x86_64-apple-darwin", "chrome2rust-x86_64-apple-darwin.tar.gz"),
             ("x86_64-unknown-linux-gnu", "chrome2rust-x86_64-unknown-linux-gnu.tar.gz"),
         ],
         "winget": "chrome2rust-x86_64-pc-windows-msvc.zip",
     },
     "robocopy2rust": {
         "homebrew": [
-            ("aarch64-apple-darwin", "robocopy2rust-aarch64-apple-darwin.tar.gz"),
-            ("x86_64-apple-darwin", "robocopy2rust-x86_64-apple-darwin.tar.gz"),
             ("x86_64-unknown-linux-gnu", "robocopy2rust-x86_64-unknown-linux-gnu.tar.gz"),
         ],
         "winget": "robocopy2rust-x86_64-pc-windows-msvc.zip",
     },
     "android2rust": {
         "homebrew": [
-            ("aarch64-apple-darwin", "android2rust-aarch64-apple-darwin.tar.gz"),
-            ("x86_64-apple-darwin", "android2rust-x86_64-apple-darwin.tar.gz"),
             ("x86_64-unknown-linux-gnu", "android2rust-x86_64-unknown-linux-gnu.tar.gz"),
         ],
         "winget": "android2rust-x86_64-pc-windows-msvc.zip",

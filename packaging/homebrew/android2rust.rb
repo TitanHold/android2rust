@@ -4,15 +4,8 @@ class Android2rust < Formula
   version "0.1.0"
   license "Apache-2.0"
 
-  on_macos do
-    if Hardware::CPU.arm?
-      url "https://github.com/TitanHold/android2rust/releases/download/v0.1.0/android2rust-aarch64-apple-darwin.tar.gz"
-      sha256 "6d53686fd6d6d70a58f3faf0a36d97e56d8560122ea10720a4ee01cc3d6a4c0e"
-    else
-      url "https://github.com/TitanHold/android2rust/releases/download/v0.1.0/android2rust-x86_64-apple-darwin.tar.gz"
-      sha256 "ba269404f81223efde4b3917bd9cda2078bce14d82d6e6c898578eb1f523bb50"
-    end
-  end
+  # Platform Support: Linux (x86_64) via Homebrew; macOS is currently not supported for the time being.
+  depends_on :linux
 
   on_linux do
     if Hardware::CPU.intel?

@@ -12,11 +12,13 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 > [!WARNING]
 > **Status: Alpha — Active Development, Not Ready for Public Use** — `android2rust` is currently under active development; APIs, CLI flags, and packaging formats are subject to change and are not yet ready for production or public use. Beta builds are planned for Q1 2027.
 
-**Ready-to-submit WinGet & Homebrew manifests live in [`packaging/`](packaging/README.md).**
+**Ready-to-submit WinGet & Linux Homebrew manifests live in [`packaging/`](packaging/README.md).**
+
+> **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
 **`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It provides **two specialized pure-Rust GUIs** sharing the same core engine:
 1. **`android2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Linux**, **macOS**, and **Windows** (`android2rust gui --iced`).
+2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`android2rust gui --iced`).
 
 Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhead.
 
@@ -27,7 +29,7 @@ Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhea
 | Capability | `android2rust` (WinSafe + Iced) | Raw `adb` / `fastboot` CLI | Legacy Java/Electron GUIs | Ad-hoc Batch / Shell Scripts |
 | :--- | :--- | :--- | :--- | :--- |
 | **Windows Native & RDP Stability** | **Authentic Win32 (`winsafe`) — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | JVM / Chromium memory bloat | None |
-| **Cross-Platform Parity** | **Unified Iced 0.14 UI on Linux, macOS, and Windows (`tiny-skia` CPU fallback)** | Platform-Tools CLI | Often single-OS | `.bat` vs `.sh` split |
+| **Cross-Platform Parity** | **Unified Iced 0.14 UI on Windows and Linux (`tiny-skia` CPU fallback)** | Platform-Tools CLI | Often single-OS | `.bat` vs `.sh` split |
 | **Pure-Rust Offline Forensics** | **Hardened `#![forbid(unsafe_code)]` inspector: `.apk` (AXML security flags, `APK Sig Block 42` v2/v3/v3.1, Janus & Zip-Slip/mismatch checks), Android 12+ `ABX\0`, `bugreport` ZIPs, `.ab` PBKDF2/AES-256-CBC decryption, SQLite freelist + `-wal`/`-shm`/`-journal`, `shared_prefs` XML** | Requires external tools (`aapt2`, `abe.jar`, `sqlite3`, `abx2xml`) | None or external binaries | Manual pipelines |
 | **Bidirectional `.a2r` & CLI Parser** | **Paste any `adb` / `fastboot` command or import `.a2r` recipes back into GUI** | Manual CLI recall | Static button wrappers | None |
 | **Destructive Operation Guards** | **Mandatory Dry-Run pre-flight & explicit guard on `flash` / `erase` / `format` / `unlock` / `uninstall` / `restore`** | Immediate execution | Basic prompts | Manual confirmation |
@@ -58,7 +60,7 @@ android2rust/
 
 ## Dual Desktop Consoles (`android2rust-win32` & `android2rust-iced`)
 
-- **Default Launch**: Running `android2rust` with no arguments (or `android2rust gui`) launches **`android2rust-win32.exe`** on Windows and **`android2rust-iced`** on Linux/macOS.
+- **Default Launch**: Running `android2rust` with no arguments (or `android2rust gui`) launches **`android2rust-win32.exe`** on Windows and **`android2rust-iced`** on Linux.
 - **Cross-Platform Iced on Windows**: Run `android2rust-iced.exe` directly or invoke `android2rust gui --iced` to launch the matching Iced UI on Windows (supports `ICED_BACKEND=tiny-skia` for software rendering fallback).
 
 Both GUIs provide full feature parity across:
@@ -74,7 +76,7 @@ Both GUIs provide full feature parity across:
 ## Command-Line Interface (`android2rust`)
 
 ```powershell
-# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux/macOS)
+# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux)
 android2rust
 
 # Launch the cross-platform Iced GUI explicitly on Windows

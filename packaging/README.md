@@ -18,7 +18,7 @@ wingetcreate submit .\packaging\winget\manifests\t\TitanHold\android2rust\0.1.0
 
 Installed portable command aliases: `android2rust`, `android2rust-win32`, `android2rust-iced`, `android2rust-mcp`.
 
-## 2. Homebrew (`macOS` & `Linux`)
+## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 
 Copy `packaging/homebrew/android2rust.rb` into `Formula/android2rust.rb` of a tap repository (e.g., `TitanHold/homebrew-tap`):
 
