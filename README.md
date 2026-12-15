@@ -16,6 +16,16 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 > **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
+<!-- GUAP-ALPHA-START -->
+## v1 Alpha Pre-Release & Screenshots
+
+- **Initial v1 Alpha Release (`2026.12.15-7e62`)**: [Android2Rust v1 Alpha (2026.12.15-7e62)](https://github.com/TitanHold/android2rust/releases/tag/2026.12.15-7e62) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
+
+| Native Win32 (`android2rust-win32.exe`) | Cross-Platform Iced 0.14 (`android2rust-iced`) |
+| :---: | :---: |
+| ![android2rust Win32 GUI](docs/screenshots/android2rust-win32.png) | ![android2rust Iced GUI](docs/screenshots/android2rust-iced.png) |
+<!-- GUAP-ALPHA-END -->
+
 **`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It provides **two specialized pure-Rust GUIs** sharing the same core engine:
 1. **`android2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
 2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`android2rust gui --iced`).
