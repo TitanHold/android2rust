@@ -14,9 +14,9 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 **Ready-to-submit WinGet & Homebrew manifests live in [`packaging/`](packaging/README.md).**
 
-**`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It ships **two specialized pure-Rust GUIs** sharing the same core engine:
-1. **`android2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), engineered for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) shipping on **Linux**, **macOS**, and **Windows** (`android2rust gui --iced`).
+**`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It provides **two specialized pure-Rust GUIs** sharing the same core engine:
+1. **`android2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
+2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Linux**, **macOS**, and **Windows** (`android2rust gui --iced`).
 
 Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhead.
 
@@ -168,7 +168,7 @@ Compiled binaries are emitted to `target\release\`:
 
 ## Hostile-Evidence Hardening & Supply Chain
 
-Informed by public forensic-parser vulnerability disclosures (such as Signal's April 2021 analysis of commercial extraction tools), all untrusted parsing in `android2rust` is engineered defensively:
+Informed by public forensic-parser vulnerability disclosures (such as Signal's April 2021 analysis of commercial extraction tools), all untrusted parsing in `android2rust` is built defensively:
 
 - **`#![forbid(unsafe_code)]` Core & Tooling**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced` (`unsafe` isolated solely to the Windows Win32 windowing wrapper).
 - **Streaming Dual Digests & Decompression-Bomb Caps**: Hashes arbitrarily large artifacts in `64 KiB` chunks for dual **SHA-256 + SHA-512** custody while capping in-memory artifact reads (`256 MiB`), `.ab` zlib inflation (`128 MiB`), `bugreport` text (`64 MiB`), and ZIP entry inflation (`32 MiB`).
@@ -176,8 +176,13 @@ Informed by public forensic-parser vulnerability disclosures (such as Signal's A
 - **Modern Android DFIR**: Parses Android 12+ `ABX\0` binary XML, structured AXML manifest security flags (`debuggable`, `allowBackup`, `usesCleartextTraffic`, `testOnly`, `networkSecurityConfig`, exported component counts), `adb bugreport` ZIPs (`dumpstate`, `usagestats`, `package`, `account`, tombstones/ANRs), `APK Sig Block 42` schemes (`v2`, `v3`, `v3.1`, `SourceStamp-v1`/`v2`), lawful `.ab` PBKDF2-HMAC-SHA1 / AES-256-CBC decryption (`ab_password` skipped from serialization), SQLite `freelist_page_count` / `user_version` / `application_id` + companion `-wal`/`-shm`/`-journal` streams, case provenance (`--case-id`, `--evidence-id`, `--examiner`), CSV formula neutralization (CWE-1236), UTF-16 BOM log ingestion, and chronological CSV/JSONL timelines (`--timeline`).
 - **Air-Gapped Report CSP & Binary Mitigations**: Self-contained HTML reports enforce `Content-Security-Policy: default-src 'none'; ...`, Windows `x86_64` MSVC release builds combine `/STACK:16777216`, Control Flow Guard (`-C control-flow-guard=on`), and CET Shadow Stack (`/CETCOMPAT`), and release archives ship `SBOM-crates.txt`.
 
+## Wiki Documentation
+
+Explore the full [**`android2rust` Project Wiki**](https://github.com/TitanHold/android2rust/wiki):
+- [WPD/MTP Mobile File Search](https://github.com/TitanHold/android2rust/wiki/WPD-MTP-Mobile-File-Search)
+- [CLI Reference](https://github.com/TitanHold/android2rust/wiki/CLI-Reference)
+- [MCP Server Guide (`android2rust-mcp`)](https://github.com/TitanHold/android2rust/wiki/MCP-Server-Guide)
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)).
-
-Explore the full [**Project Wiki**](https://github.com/TitanHold/android2rust/wiki) ([WPD/MTP Mobile File Search](https://github.com/TitanHold/android2rust/wiki/WPD-MTP-Mobile-File-Search), [CLI Reference](https://github.com/TitanHold/android2rust/wiki/CLI-Reference), [MCP Server Guide](https://github.com/TitanHold/android2rust/wiki/MCP-Server-Guide)).
