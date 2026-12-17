@@ -2,7 +2,8 @@ use std::fs;
 
 use android2rust_wpd::{
     CopyOutOptions, DirectoryMtpSource, MobileFileQuery, MobileFileSearchProvider, MockErrorKind, MockWpdSource,
-    WpdDeviceInfo, WpdError, WpdObjectEntry, WpdStorageInfo, copy_out, search_devices, write_wpd_entries_export,
+    MtpDeviceSource, WpdDeviceInfo, WpdError, WpdObjectEntry, WpdStorageInfo, copy_out, search_devices,
+    write_wpd_entries_export,
 };
 use chrono::{TimeZone, Utc};
 use guap_export::{ExportFormat, ExportOptions};
@@ -571,4 +572,79 @@ fn copy_out_refuses_symlink_parent_before_mkdir_and_symlink_target_on_overwrite(
     let err2 = copy_out(&mock, &[leaf], &dest, &ow_opts).unwrap_err();
     assert!(matches!(err2, WpdError::PathTraversal(_)), "got: {err2:?}");
     assert_eq!(fs::read(&secret).unwrap(), b"untouched");
+}
+
+#[test]
+fn multi_device_directory_source_respects_total_max_objects_across_storages_and_blocks_cross_device_traversal() {
+    let tmp = TempDir::new().unwrap();
+    let pixel_internal = tmp.path().join("PixelA").join("Internal");
+    let pixel_sd = tmp.path().join("PixelA").join("SDCard");
+    let galaxy_internal = tmp.path().join("GalaxyB").join("Internal");
+    fs::create_dir_all(&pixel_internal).unwrap();
+    fs::create_dir_all(&pixel_sd).unwrap();
+    fs::create_dir_all(&galaxy_internal).unwrap();
+
+    fs::write(pixel_internal.join("a1.jpg"), b"a1").unwrap();
+    fs::write(pixel_internal.join("a2.jpg"), b"a2").unwrap();
+    fs::write(pixel_internal.join("a3.jpg"), b"a3").unwrap();
+    fs::write(pixel_sd.join("s1.jpg"), b"s1").unwrap();
+    fs::write(pixel_sd.join("s2.jpg"), b"s2").unwrap();
+    fs::write(pixel_sd.join("s3.jpg"), b"s3").unwrap();
+    fs::write(galaxy_internal.join("secret.txt"), b"galaxy-secret").unwrap();
+
+    let src = DirectoryMtpSource::multi_device(tmp.path());
+
+    // Previously, Storage #2 received remaining = 5 - 3 = 2 and immediately broke on out.len() (3) >= 2.
+    let five = src.list_objects("dir://PixelA", Some(5)).unwrap();
+    assert_eq!(five.len(), 5, "expected 3 from Internal + 2 from SDCard, got {five:?}");
+    assert_eq!(
+        five.iter().filter(|e| e.storage_name == "Internal").count(),
+        3,
+        "expected all 3 Internal files"
+    );
+    assert_eq!(
+        five.iter().filter(|e| e.storage_name == "SDCard").count(),
+        2,
+        "expected 2 SDCard files to fill total cap of 5"
+    );
+
+    let zero = src.list_objects("dir://PixelA", Some(0)).unwrap();
+    assert!(zero.is_empty());
+
+    let all_pixel = src.list_objects("dir://PixelA", None).unwrap();
+    assert_eq!(all_pixel.len(), 6);
+
+    // Valid copy within the targeted device succeeds
+    let mut ok_buf = Vec::new();
+    let n = src
+        .copy_object_to("dir://PixelA", "SDCard/s1.jpg", &mut ok_buf, None)
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(ok_buf, b"s1");
+
+    // Cross-device traversal via malformed device_id or ADS colon must be rejected as PathTraversal
+    for (bad_dev, bad_obj) in [
+        ("dir://.", "GalaxyB/Internal/secret.txt"),
+        ("dir://..", "secret.txt"),
+        ("dir://PixelA/../GalaxyB", "Internal/secret.txt"),
+        ("dir://PixelA\\..\\GalaxyB", "Internal/secret.txt"),
+        ("dir://PixelA", "Internal/a1.jpg:Zone.Identifier"),
+        ("dir://PixelA:stream", "Internal/a1.jpg"),
+    ] {
+        let mut sink = Vec::new();
+        let err = src.copy_object_to(bad_dev, bad_obj, &mut sink, None).unwrap_err();
+        assert!(
+            matches!(err, WpdError::PathTraversal(_)),
+            "expected PathTraversal for ({bad_dev}, {bad_obj}), got {err:?}"
+        );
+        assert!(sink.is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn live_wpd_source_list_objects_zero_cap_returns_empty_immediately() {
+    let live = android2rust_wpd::LiveWpdSource::new();
+    let empty = live.list_objects("nonexistent-device-id", Some(0)).unwrap();
+    assert!(empty.is_empty());
 }

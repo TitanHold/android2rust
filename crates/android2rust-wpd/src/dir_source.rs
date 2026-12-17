@@ -118,6 +118,9 @@ impl DirectoryMtpSource {
             storage_name,
         } = target;
         let cap = max_objects.unwrap_or(self.max_entries).min(self.max_entries);
+        if out.len() >= cap {
+            return Ok(());
+        }
         let walker = WalkDir::new(storage_dir)
             .follow_links(false)
             .max_depth(self.max_depth)
@@ -298,14 +301,14 @@ impl MtpDeviceSource for DirectoryMtpSource {
         let Some(dev) = devices.into_iter().find(|d| d.id == device_id) else {
             return Err(WpdError::DeviceNotFound(device_id.to_string()));
         };
+        let total_cap = max_objects.unwrap_or(self.max_entries).min(self.max_entries);
         let dev_dir = self.root.join(&dev.friendly_name);
         let mut out = Vec::new();
         for storage in &dev.storages {
-            let st_dir = dev_dir.join(&storage.name);
-            let remaining = max_objects.map(|m| m.saturating_sub(out.len()));
-            if remaining == Some(0) {
+            if out.len() >= total_cap {
                 break;
             }
+            let st_dir = dev_dir.join(&storage.name);
             self.scan_storage_dir(
                 &canon_root,
                 &st_dir,
@@ -314,7 +317,7 @@ impl MtpDeviceSource for DirectoryMtpSource {
                     device_name: &dev.friendly_name,
                     storage_name: &storage.name,
                 },
-                remaining,
+                Some(total_cap),
                 &mut out,
             )?;
         }
@@ -329,40 +332,68 @@ impl MtpDeviceSource for DirectoryMtpSource {
         max_bytes: Option<u64>,
     ) -> Result<u64, WpdError> {
         let canon_root = self.ensure_root_exists()?;
-        let candidate = if !self.multi_device_tree {
+        let (canon_scope, candidate) = if !self.multi_device_tree {
             if device_id != self.device_id {
                 return Err(WpdError::DeviceNotFound(device_id.to_string()));
             }
             let mut p = self.root.clone();
             for seg in object_id.split(['/', '\\']) {
-                if seg.is_empty() || seg == "." || seg == ".." {
+                if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\0') || seg.contains(':') {
                     return Err(WpdError::PathTraversal(object_id.to_string()));
                 }
                 p.push(seg);
             }
-            p
+            (canon_root.clone(), p)
         } else {
             let dev_name = device_id
                 .strip_prefix("dir://")
                 .ok_or_else(|| WpdError::DeviceNotFound(device_id.to_string()))?;
-            let mut p = self.root.join(dev_name);
+            if dev_name.is_empty() || dev_name == "." || dev_name == ".." || dev_name.contains(['/', '\\', '\0', ':']) {
+                return Err(WpdError::PathTraversal(device_id.to_string()));
+            }
+            let dev_dir = self.root.join(dev_name);
+            let dev_meta = match std::fs::symlink_metadata(&dev_dir) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(WpdError::DeviceNotFound(device_id.to_string()));
+                }
+                Err(e) => return Err(WpdError::Io(e)),
+            };
+            if dev_meta.file_type().is_symlink() {
+                return Err(WpdError::PathTraversal(device_id.to_string()));
+            }
+            if !dev_meta.is_dir() {
+                return Err(WpdError::DeviceNotFound(device_id.to_string()));
+            }
+            let canon_dev = std::fs::canonicalize(&dev_dir)?;
+            if !canon_dev.starts_with(&canon_root) || canon_dev == canon_root {
+                return Err(WpdError::PathTraversal(device_id.to_string()));
+            }
+            let mut p = dev_dir;
             for seg in object_id.split(['/', '\\']) {
-                if seg.is_empty() || seg == "." || seg == ".." {
+                if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\0') || seg.contains(':') {
                     return Err(WpdError::PathTraversal(object_id.to_string()));
                 }
                 p.push(seg);
             }
-            p
+            (canon_dev, p)
         };
 
-        if !candidate.exists() {
-            return Err(WpdError::ObjectNotFound {
-                device_id: device_id.to_string(),
-                object_id: object_id.to_string(),
-            });
+        let meta = match std::fs::symlink_metadata(&candidate) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(WpdError::ObjectNotFound {
+                    device_id: device_id.to_string(),
+                    object_id: object_id.to_string(),
+                });
+            }
+            Err(e) => return Err(WpdError::Io(e)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(WpdError::PathTraversal(object_id.to_string()));
         }
         let canon_file = std::fs::canonicalize(&candidate)?;
-        if !canon_file.starts_with(&canon_root) {
+        if !canon_file.starts_with(&canon_scope) || !canon_file.starts_with(&canon_root) {
             return Err(WpdError::PathTraversal(object_id.to_string()));
         }
 

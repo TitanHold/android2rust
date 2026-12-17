@@ -512,6 +512,9 @@ impl MtpDeviceSource for LiveWpdSource {
     }
 
     fn list_objects(&self, device_id: &str, max_objects: Option<usize>) -> Result<Vec<WpdObjectEntry>, WpdError> {
+        if max_objects == Some(0) {
+            return Ok(Vec::new());
+        }
         let _com = ComGuard::init_mta()?;
         // SAFETY: COM is initialized via `_com`; `CoCreateInstance` instantiates `PortableDeviceManager`.
         let mgr: IPortableDeviceManager =
