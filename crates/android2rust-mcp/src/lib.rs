@@ -22,40 +22,321 @@ use guap_mcp::{
 use guap_table::{GuapQuery, SortDirection, TableData, TableProvider, TableQuery, TableSchema};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info};
 
 const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SNAPSHOT_ID_LEN: usize = 128;
+const ROLLBACK_FILE_SUFFIX: &str = ".rollback.json";
+static ROLLBACK_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-static ISSUED_ROLLBACK_SNAPSHOTS: OnceLock<Mutex<BTreeMap<String, RollbackSnapshot>>> = OnceLock::new();
-
-fn issued_snapshots_store() -> &'static Mutex<BTreeMap<String, RollbackSnapshot>> {
-    ISSUED_ROLLBACK_SNAPSHOTS.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn validate_snapshot_id(snapshot_id: &str) -> bool {
+    !snapshot_id.is_empty()
+        && snapshot_id.len() <= MAX_SNAPSHOT_ID_LEN
+        && !snapshot_id.starts_with('.')
+        && !snapshot_id.contains("..")
+        && snapshot_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn record_issued_snapshot(snapshot: RollbackSnapshot) {
-    if snapshot.restorable && !snapshot.snapshot_id.trim().is_empty() {
-        let mut guard = issued_snapshots_store()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(snapshot.snapshot_id.clone(), snapshot);
+fn ensure_rollback_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rollback directory path must not be empty",
+        ));
+    }
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("rollback directory '{}' must not be a symlink", dir.display()),
+                ));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("rollback path '{}' is not a directory", dir.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            let meta = fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("rollback directory '{}' must be a real directory", dir.display()),
+                ));
+            }
+        }
+        Err(e) => return Err(e),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+
+    Ok(())
+}
+
+fn verify_existing_rollback_dir(dir: &Path) -> Result<(), JsonRpcError> {
+    let meta = fs::symlink_metadata(dir).map_err(|_| {
+        JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback directory '{}' is unavailable",
+            dir.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback directory '{}' must be a non-symlink directory",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn rollback_snapshot_path(dir: &Path, snapshot_id: &str) -> Result<PathBuf, JsonRpcError> {
+    if !validate_snapshot_id(snapshot_id) {
+        return Err(JsonRpcError::policy_denied(
+            "SAFETY REFUSAL: invalid rollback snapshot_id",
+        ));
+    }
+    Ok(dir.join(format!("{snapshot_id}{ROLLBACK_FILE_SUFFIX}")))
+}
+
+fn persist_snapshot_atomic(dir: &Path, snapshot: &RollbackSnapshot) -> std::io::Result<()> {
+    if !validate_snapshot_id(&snapshot.snapshot_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid rollback snapshot_id",
+        ));
+    }
+    let dir_meta = fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("rollback directory '{}' must be a non-symlink directory", dir.display()),
+        ));
+    }
+
+    let bytes =
+        serde_json::to_vec_pretty(snapshot).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "rollback snapshot '{}' exceeds {} byte limit",
+                snapshot.snapshot_id, MAX_ROLLBACK_FILE_BYTES
+            ),
+        ));
+    }
+
+    let seq = ROLLBACK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = dir.join(format!(
+        ".{}.{}.{nanos}.{seq}.tmp",
+        snapshot.snapshot_id,
+        std::process::id()
+    ));
+    let dst_path = dir.join(format!("{}{ROLLBACK_FILE_SUFFIX}", snapshot.snapshot_id));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, &dst_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+fn read_verified_snapshot_file(
+    dir: &Path,
+    snapshot: &RollbackSnapshot,
+) -> Result<(PathBuf, RollbackSnapshot), JsonRpcError> {
+    verify_existing_rollback_dir(dir)?;
+    let path = rollback_snapshot_path(dir, &snapshot.snapshot_id)?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| {
+        JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was already consumed",
+            snapshot.snapshot_id
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' is not a regular file",
+            snapshot.snapshot_id
+        )));
+    }
+    if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' exceeds maximum allowed size",
+            snapshot.snapshot_id
+        )));
+    }
+    let file = fs::File::open(&path).map_err(|_| {
+        JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' could not be opened",
+            snapshot.snapshot_id
+        ))
+    })?;
+    let open_meta = file.metadata().map_err(|_| {
+        JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' metadata unavailable",
+            snapshot.snapshot_id
+        ))
+    })?;
+    if !open_meta.file_type().is_file() || open_meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' is not a valid bounded regular file",
+            snapshot.snapshot_id
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_ROLLBACK_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| {
+            JsonRpcError::policy_denied(format!(
+                "SAFETY REFUSAL: rollback snapshot '{}' could not be read",
+                snapshot.snapshot_id
+            ))
+        })?;
+    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' exceeds maximum allowed size",
+            snapshot.snapshot_id
+        )));
+    }
+    let recorded: RollbackSnapshot = serde_json::from_slice(&bytes).map_err(|_| {
+        JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' is malformed",
+            snapshot.snapshot_id
+        ))
+    })?;
+    if recorded.snapshot_id != snapshot.snapshot_id || recorded != *snapshot {
+        return Err(JsonRpcError::policy_denied(format!(
+            "SAFETY REFUSAL: rollback snapshot '{}' does not match server-issued state",
+            snapshot.snapshot_id
+        )));
+    }
+    Ok((path, recorded))
+}
+
+#[derive(Debug, Default)]
+struct IssuedSnapshotRegistry {
+    entries: BTreeMap<String, RollbackSnapshot>,
+    storage_dir: Option<PathBuf>,
+}
+
+impl IssuedSnapshotRegistry {
+    fn with_dir(dir: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let dir = dir.into();
+        ensure_rollback_dir(&dir)?;
+        Ok(Self {
+            entries: BTreeMap::new(),
+            storage_dir: Some(dir),
+        })
+    }
+
+    fn record(&mut self, snapshot: RollbackSnapshot) {
+        if !snapshot.restorable || !validate_snapshot_id(&snapshot.snapshot_id) {
+            return;
+        }
+        if let Some(ref dir) = self.storage_dir
+            && let Err(e) = persist_snapshot_atomic(dir, &snapshot)
+        {
+            error!(
+                snapshot_id = %snapshot.snapshot_id,
+                error = %e,
+                "Failed persisting live rollback snapshot"
+            );
+            return;
+        }
+        self.entries.insert(snapshot.snapshot_id.clone(), snapshot);
+    }
+
+    fn verify_and_consume(&mut self, snapshot: &RollbackSnapshot) -> Result<RollbackSnapshot, JsonRpcError> {
+        if let Some(ref dir) = self.storage_dir {
+            let (path, recorded) = read_verified_snapshot_file(dir, snapshot)?;
+            fs::remove_file(&path).map_err(|_| {
+                JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: rollback snapshot '{}' could not be consumed or was already used",
+                    snapshot.snapshot_id
+                ))
+            })?;
+            self.entries.remove(&snapshot.snapshot_id);
+            return Ok(recorded);
+        }
+
+        let Some(recorded) = self.entries.get(&snapshot.snapshot_id) else {
+            return Err(JsonRpcError::policy_denied(format!(
+                "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was modified",
+                snapshot.snapshot_id
+            )));
+        };
+        if recorded.snapshot_id != snapshot.snapshot_id || recorded != snapshot {
+            return Err(JsonRpcError::policy_denied(format!(
+                "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was modified",
+                snapshot.snapshot_id
+            )));
+        }
+        Ok(self.entries.remove(&snapshot.snapshot_id).expect("checked above"))
     }
 }
 
-fn record_issued_snapshot_from_value(val: &Value) {
+static ISSUED_ROLLBACK_SNAPSHOTS: OnceLock<Mutex<IssuedSnapshotRegistry>> = OnceLock::new();
+
+fn issued_snapshots_store() -> &'static Mutex<IssuedSnapshotRegistry> {
+    ISSUED_ROLLBACK_SNAPSHOTS.get_or_init(|| Mutex::new(IssuedSnapshotRegistry::default()))
+}
+
+fn record_issued_snapshot(registry: &Mutex<IssuedSnapshotRegistry>, snapshot: RollbackSnapshot) {
+    let mut guard = registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.record(snapshot);
+}
+
+fn record_issued_snapshot_from_value(registry: &Mutex<IssuedSnapshotRegistry>, val: &Value) {
     let candidate = val
         .get("rollback_snapshot")
         .or_else(|| val.pointer("/structuredContent/rollback_snapshot"));
     if let Some(snap_val) = candidate
         && let Ok(snap) = serde_json::from_value::<RollbackSnapshot>(snap_val.clone())
     {
-        record_issued_snapshot(snap);
+        record_issued_snapshot(registry, snap);
     }
 }
 
-fn record_issued_snapshot_from_rpc_response(resp: &Value) {
+fn record_issued_snapshot_from_rpc_response(registry: &Mutex<IssuedSnapshotRegistry>, resp: &Value) {
     if resp.get("error").is_some() {
         return;
     }
@@ -66,40 +347,22 @@ fn record_issued_snapshot_from_rpc_response(resp: &Value) {
         return;
     }
     if let Some(structured) = result.get("structuredContent") {
-        record_issued_snapshot_from_value(structured);
+        record_issued_snapshot_from_value(registry, structured);
         return;
     }
     if let Some(text) = result.pointer("/content/0/text").and_then(Value::as_str)
         && let Ok(parsed) = serde_json::from_str::<Value>(text)
     {
-        record_issued_snapshot_from_value(&parsed);
+        record_issued_snapshot_from_value(registry, &parsed);
     }
 }
 
-fn verify_issued_snapshot(snapshot: &RollbackSnapshot) -> bool {
-    let guard = issued_snapshots_store()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .get(&snapshot.snapshot_id)
-        .is_some_and(|recorded| recorded == snapshot)
-}
-
-fn take_verified_issued_snapshot(snapshot: &RollbackSnapshot) -> Option<RollbackSnapshot> {
-    let guard = issued_snapshots_store()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .get(&snapshot.snapshot_id)
-        .filter(|recorded| *recorded == snapshot)
-        .cloned()
-}
-
-fn consume_issued_snapshot(snapshot_id: &str) {
-    let mut guard = issued_snapshots_store()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.remove(snapshot_id);
+fn verify_and_consume_issued_snapshot(
+    registry: &Mutex<IssuedSnapshotRegistry>,
+    snapshot: &RollbackSnapshot,
+) -> Result<RollbackSnapshot, JsonRpcError> {
+    let mut guard = registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.verify_and_consume(snapshot)
 }
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -1250,6 +1513,14 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
 }
 
 pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Option<Value> {
+    handle_jsonrpc_request_with_registry(req, policy, issued_snapshots_store())
+}
+
+fn handle_jsonrpc_request_with_registry(
+    req: &Value,
+    policy: PolicyMode,
+    registry: &Mutex<IssuedSnapshotRegistry>,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     debug!(method, "Received MCP JSON-RPC request");
@@ -1369,18 +1640,14 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
 
             if WPD_TOOL_NAMES.contains(&snapshot.action.as_str()) {
                 let wpd_reg = build_wpd_registry(policy);
-                if !dry_run && let Some(verified) = take_verified_issued_snapshot(&snapshot) {
+                if !dry_run && snapshot.action == "android2rust_mobile_file_search" {
+                    let verified = match verify_and_consume_issued_snapshot(registry, &snapshot) {
+                        Ok(v) => v,
+                        Err(e) => return err_resp(e),
+                    };
                     wpd_reg.register_issued_snapshot(verified);
                 }
-                let resp = wpd_reg.handle_jsonrpc_request(req);
-                if !dry_run
-                    && resp.as_ref().is_some_and(|r| {
-                        r.get("error").is_none() && r.pointer("/result/isError") == Some(&json!(false))
-                    })
-                {
-                    consume_issued_snapshot(&snapshot.snapshot_id);
-                }
-                return resp;
+                return wpd_reg.handle_jsonrpc_request(req);
             }
             if !LEGACY_TOOL_NAMES.contains(&snapshot.action.as_str()) {
                 return err_resp(JsonRpcError::method_not_found(format!(
@@ -1393,19 +1660,13 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                     snapshot.action.as_str(),
                     "android2rust_profiles" | "android2rust_report"
                 )
-                && !verify_issued_snapshot(&snapshot)
+                && let Err(err) = verify_and_consume_issued_snapshot(registry, &snapshot)
             {
-                return err_resp(JsonRpcError::policy_denied(format!(
-                    "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was modified",
-                    snapshot.snapshot_id
-                )));
+                return err_resp(err);
             }
 
             match rollback_legacy_tool(&snapshot, dry_run) {
                 Ok(val) => {
-                    if !dry_run {
-                        consume_issued_snapshot(&snapshot.snapshot_id);
-                    }
                     let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
                     Some(json!({
                         "jsonrpc": "2.0",
@@ -1464,7 +1725,7 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
                     .unwrap_or(false);
                 let resp = build_wpd_registry(policy).handle_jsonrpc_request(req);
                 if !wpd_dry_run && let Some(ref r) = resp {
-                    record_issued_snapshot_from_rpc_response(r);
+                    record_issued_snapshot_from_rpc_response(registry, r);
                 }
                 return resp;
             }
@@ -1567,7 +1828,7 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
             let (text, is_err) = match call_res {
                 Ok(val) => {
                     if !dry_run && !is_mutating_preview {
-                        record_issued_snapshot_from_value(&val);
+                        record_issued_snapshot_from_value(registry, &val);
                     }
                     (serde_json::to_string_pretty(&val).unwrap_or_default(), false)
                 }
@@ -1648,10 +1909,20 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::R
 }
 
 fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
+    reader: R,
+    writer: W,
+    policy: PolicyMode,
+    max_line_bytes: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serve_reader_writer_with_limit_and_registry(reader, writer, policy, max_line_bytes, issued_snapshots_store())
+}
+
+fn serve_reader_writer_with_limit_and_registry<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
     policy: PolicyMode,
     max_line_bytes: usize,
+    registry: &Mutex<IssuedSnapshotRegistry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let line = match read_bounded_line(&mut reader, max_line_bytes) {
@@ -1680,7 +1951,7 @@ fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_jsonrpc_request_with_policy(&req, policy) {
+                if let Some(resp) = handle_jsonrpc_request_with_registry(&req, policy, registry) {
                     let out = serde_json::to_string(&resp)?;
                     writeln!(writer, "{out}")?;
                     writer.flush()?;
@@ -1701,19 +1972,31 @@ fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
 }
 
 pub fn run_stdio_server() -> Result<(), Box<dyn std::error::Error>> {
-    run_stdio_server_with_policy(PolicyMode::ReadOnlyOnly)
+    run_stdio_server_with_policy_and_rollback_dir(PolicyMode::ReadOnlyOnly, None)
 }
 
 pub fn run_stdio_server_with_policy(policy: PolicyMode) -> Result<(), Box<dyn std::error::Error>> {
+    run_stdio_server_with_policy_and_rollback_dir(policy, None)
+}
+
+pub fn run_stdio_server_with_policy_and_rollback_dir(
+    policy: PolicyMode,
+    rollback_dir: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = match rollback_dir {
+        Some(dir) => Mutex::new(IssuedSnapshotRegistry::with_dir(dir)?),
+        None => Mutex::new(IssuedSnapshotRegistry::default()),
+    };
     info!(
         server = SERVER_NAME,
         version = SERVER_VERSION,
         ?policy,
+        rollback_dir = ?rollback_dir,
         "Starting android2rust MCP stdio server"
     );
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    serve_reader_writer_with_limit(stdin.lock(), stdout.lock(), policy, MAX_JSONRPC_LINE_BYTES)
+    serve_reader_writer_with_limit_and_registry(stdin.lock(), stdout.lock(), policy, MAX_JSONRPC_LINE_BYTES, &registry)
 }
 
 #[cfg(test)]
