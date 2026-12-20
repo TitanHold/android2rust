@@ -1652,3 +1652,176 @@ fn mcp_live_rollback_rejects_forged_snapshots_for_legacy_and_wpd_actions() {
         assert!(victim.is_file(), "forged rollback must not delete victim file");
     }
 }
+
+#[test]
+fn mcp_dry_run_never_reads_existing_target_file_bytes() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Existing android2rust_report target file: metadata only, prior_bytes_hex null, restorable false
+    let report_secret = b"ANDROID_SECRET_REPORT_BYTES_1234";
+    let report_secret_hex = encode_hex_lower(report_secret);
+    let existing_report = tmp.path().join("existing.html");
+    std::fs::write(&existing_report, report_secret).unwrap();
+
+    let rep_resp = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 701,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_report",
+                "arguments": {
+                    "output": existing_report.to_string_lossy(),
+                    "format": "html",
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+    )
+    .unwrap();
+    assert_eq!(rep_resp["result"]["isError"], false);
+    let rep_text = rep_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!rep_text.contains(&report_secret_hex));
+    assert!(!rep_text.contains("ANDROID_SECRET_REPORT_BYTES_1234"));
+    let rep_payload: Value = serde_json::from_str(rep_text).unwrap();
+    assert_eq!(rep_payload["rollback_snapshot"]["restorable"], false);
+    assert_eq!(
+        rep_payload["rollback_snapshot"]["before_state"]["files"][0]["existed_before"],
+        true
+    );
+    assert!(rep_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
+
+    // 2. Existing mobile_file_search copy_out overwrite, export, and .custody.json sidecar targets
+    let mtp_src = tmp.path().join("mtp_src");
+    std::fs::create_dir_all(mtp_src.join("DCIM")).unwrap();
+    std::fs::write(mtp_src.join("DCIM").join("pic.jpg"), b"newjpg").unwrap();
+
+    let copy_dest = tmp.path().join("copy_dest");
+    std::fs::create_dir_all(copy_dest.join("DCIM")).unwrap();
+    let copy_secret = b"ANDROID_SECRET_COPYOUT_BYTES_5678";
+    let copy_secret_hex = encode_hex_lower(copy_secret);
+    std::fs::write(copy_dest.join("DCIM").join("pic.jpg"), copy_secret).unwrap();
+
+    let export_csv = tmp.path().join("export.csv");
+    let export_secret = b"ANDROID_SECRET_EXPORT_BYTES_9012";
+    let export_secret_hex = encode_hex_lower(export_secret);
+    std::fs::write(&export_csv, export_secret).unwrap();
+
+    let sidecar_path = custody_sidecar_path(&export_csv);
+    let sidecar_secret = b"ANDROID_SECRET_SIDECAR_BYTES_3456";
+    let sidecar_secret_hex = encode_hex_lower(sidecar_secret);
+    std::fs::write(&sidecar_path, sidecar_secret).unwrap();
+
+    let search_resp = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 702,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_mobile_file_search",
+                "arguments": {
+                    "source_dir": mtp_src.to_string_lossy(),
+                    "copy_out_dir": copy_dest.to_string_lossy(),
+                    "overwrite": true,
+                    "export_path": export_csv.to_string_lossy(),
+                    "export_format": "csv",
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+    )
+    .unwrap();
+    assert_eq!(search_resp["result"]["isError"], false);
+    let search_text = search_resp["result"]["content"][0]["text"].as_str().unwrap();
+    for (label, raw, hex) in [
+        ("copy_out", "ANDROID_SECRET_COPYOUT_BYTES_5678", &copy_secret_hex),
+        ("export", "ANDROID_SECRET_EXPORT_BYTES_9012", &export_secret_hex),
+        ("sidecar", "ANDROID_SECRET_SIDECAR_BYTES_3456", &sidecar_secret_hex),
+    ] {
+        assert!(!search_text.contains(hex), "{label} hex leaked in dry_run");
+        assert!(!search_text.contains(raw), "{label} raw leaked in dry_run");
+    }
+    let search_payload: Value = serde_json::from_str(search_text).unwrap();
+    assert_eq!(search_payload["rollback_snapshot"]["restorable"], false);
+    let files = search_payload["rollback_snapshot"]["before_state"]["files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(files.len(), 3);
+    for f in files {
+        assert_eq!(f["existed_before"], true);
+        assert!(f["prior_bytes_hex"].is_null());
+    }
+
+    // 3. Export-only dry_run (without copy_out_dir) also emits metadata only and marks non-restorable
+    let export_only = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 703,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_mobile_file_search",
+                "arguments": {
+                    "source_dir": mtp_src.to_string_lossy(),
+                    "export_path": export_csv.to_string_lossy(),
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+    )
+    .unwrap();
+    assert_eq!(export_only["result"]["isError"], false);
+    let eo_text = export_only["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!eo_text.contains(&export_secret_hex));
+    assert!(!eo_text.contains(&sidecar_secret_hex));
+    let eo_payload: Value = serde_json::from_str(eo_text).unwrap();
+    assert_eq!(eo_payload["rollback_snapshot"]["restorable"], false);
+
+    // 4. Non-existent report target remains restorable=true with existed_before=false
+    let fresh_report = tmp.path().join("fresh.html");
+    let fresh_resp = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 704,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_report",
+                "arguments": {
+                    "output": fresh_report.to_string_lossy(),
+                    "format": "html",
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+    )
+    .unwrap();
+    let fresh_payload = parse_tool_text(&fresh_resp);
+    assert_eq!(fresh_payload["rollback_snapshot"]["restorable"], true);
+    assert_eq!(
+        fresh_payload["rollback_snapshot"]["before_state"]["files"][0]["existed_before"],
+        false
+    );
+    assert!(fresh_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
+}
+
+#[test]
+fn mcp_bounded_stdio_line_reader_rejects_oversized_and_drains() {
+    let input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{}\"}}\r\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}}\r\n",
+        "x".repeat(256)
+    );
+    let reader = std::io::BufReader::with_capacity(16, std::io::Cursor::new(input.as_bytes()));
+    let mut out_buf = Vec::new();
+    serve_reader_writer_with_limit(reader, &mut out_buf, PolicyMode::ReadOnlyOnly, 128).unwrap();
+
+    let out_str = String::from_utf8(out_buf).unwrap();
+    let lines: Vec<Value> = out_str.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["id"], json!(null));
+    assert_eq!(lines[0]["error"]["code"], json!(-32600));
+    assert_eq!(lines[1]["id"], json!(2));
+    assert_eq!(lines[1]["result"], json!({}));
+}
