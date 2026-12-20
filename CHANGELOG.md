@@ -3,7 +3,7 @@
 All notable changes to `android2rust` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemVer `YYYY.M.D+<h4 >`).
+and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVer `YYYY.M.D+<h4>`).
 
 ## [Unreleased]
 
@@ -12,7 +12,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemV
   - Advertises `capabilities.experimental.guapRollback = true` in `initialize` while preserving the exact 13-tool surface (`9` read-only + `4` mutating).
   - Enforces `-32003` policy refusals before `-32602` `validate_against_schema` validation across both legacy tools and WPD registry tools (including pre-registry `enforce_conditional_wpd_policy` for `android2rust_mobile_file_search` `copy_out_dir`/`export_path`), and aligns schemas (`command`/`days` on `android2rust_build_command`, `["string", "integer"]` on `android2rust_decode_status` `code`, `command` on `android2rust_report`, and injected `dry_run`/`confirm_destructive` fields).
   - Emits `RollbackSnapshot` payloads and handles `guap/rollback` compensating restores (up to `4 MiB` inline prior-file backup) for `android2rust_profiles` (`save`/`delete`), `android2rust_report` (single/`all` + `timeline_output`), and `android2rust_mobile_file_search` local `copy_out_dir`/`export_path` (with `custody_sidecar`), while emitting explicit `RollbackSnapshot::non_restorable` for `android2rust_run` and `android2rust_wpd_delete`.
-- **Automated Security Scanning, Policy G10 Releases & MCP Policy Hardening**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4 >`) tags with protected `release-approval` environments, and enforced default `ReadOnlyOnly` (`-32003`) / `--dry-run-only` / `--allow-mutating` + `confirm_destructive` policy gates across all 13 MCP tools (`9` read-only + `4` mutating).
+- **Automated Security Scanning, Policy G10 Releases & MCP Policy Hardening**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4>`) tags with protected `release-approval` environments, and enforced default `ReadOnlyOnly` (`-32003`) / `--dry-run-only` / `--allow-mutating` + `confirm_destructive` policy gates across all 13 MCP tools (`9` read-only + `4` mutating).
 
 ## [0.1.0] - 2026-11-22
 
