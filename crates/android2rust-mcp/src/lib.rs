@@ -1908,6 +1908,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::R
     Ok(BoundedLine::Line(line))
 }
 
+#[cfg(test)]
 fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
     reader: R,
     writer: W,
