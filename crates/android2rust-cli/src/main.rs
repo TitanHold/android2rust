@@ -123,6 +123,10 @@ pub struct McpArgs {
     /// Permit dry_run=true previews of mutating MCP tools while denying all live mutations (-32003); overrides --allow-mutating
     #[arg(long)]
     pub dry_run_only: bool,
+
+    /// Directory for persistent cross-process rollback snapshot authentication (optional)
+    #[arg(long, value_name = "PATH")]
+    pub rollback_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -1094,7 +1098,8 @@ fn run_cli(cli: Cli) -> Result<i32> {
                 return Ok(0);
             }
             let policy = PolicyMode::from_flags(args.allow_mutating, args.dry_run_only);
-            android2rust_mcp::run_stdio_server_with_policy(policy).map_err(|e| anyhow::anyhow!("{e}"))?;
+            android2rust_mcp::run_stdio_server_with_policy_and_rollback_dir(policy, args.rollback_dir.as_deref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(0)
         }
         Commands::Mtp(mtp) => match mtp.action {
@@ -1455,6 +1460,7 @@ mod tests {
             Some(Commands::Mcp(m)) => {
                 assert!(m.allow_mutating);
                 assert!(!m.dry_run_only);
+                assert!(m.rollback_dir.is_none());
                 assert_eq!(
                     PolicyMode::from_flags(m.allow_mutating, m.dry_run_only),
                     PolicyMode::AllowMutating
@@ -1463,11 +1469,20 @@ mod tests {
             other => panic!("Unexpected command: {other:?}"),
         }
 
-        let mcp_dry = Cli::try_parse_from(["android2rust", "mcp", "--allow-mutating", "--dry-run-only"]).unwrap();
+        let mcp_dry = Cli::try_parse_from([
+            "android2rust",
+            "mcp",
+            "--allow-mutating",
+            "--dry-run-only",
+            "--rollback-dir",
+            "/tmp/a2r-rb",
+        ])
+        .unwrap();
         match mcp_dry.command {
             Some(Commands::Mcp(m)) => {
                 assert!(m.allow_mutating);
                 assert!(m.dry_run_only);
+                assert_eq!(m.rollback_dir, Some(PathBuf::from("/tmp/a2r-rb")));
                 assert_eq!(
                     PolicyMode::from_flags(m.allow_mutating, m.dry_run_only),
                     PolicyMode::DryRunOnly

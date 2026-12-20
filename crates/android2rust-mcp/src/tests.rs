@@ -1825,3 +1825,201 @@ fn mcp_bounded_stdio_line_reader_rejects_oversized_and_drains() {
     assert_eq!(lines[1]["id"], json!(2));
     assert_eq!(lines[1]["result"], json!({}));
 }
+
+#[test]
+fn mcp_persistent_rollback_dir_cross_instance_auth_replay_tamper_and_dry_run() {
+    let tmp = TempDir::new().unwrap();
+    let rb_dir = tmp.path().join("rollback_store");
+    let profile_dir = tmp.path().join("profiles");
+    let job = AndroidJob {
+        operation: AndroidOperation::Pull,
+        source_path: "/sdcard/DCIM".to_string(),
+        target_path: "out_v1".to_string(),
+        ..Default::default()
+    };
+
+    let reg_a = Mutex::new(IssuedSnapshotRegistry::with_dir(&rb_dir).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::symlink_metadata(&rb_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    // Dry-run preview must never persist a file to rollback_dir.
+    let dry_resp = handle_jsonrpc_request_with_registry(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 701,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_profiles",
+                "arguments": {
+                    "action": "save",
+                    "name": "persist_prof",
+                    "description": "v1",
+                    "store_dir": profile_dir.display().to_string(),
+                    "job": &job,
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+        &reg_a,
+    )
+    .unwrap();
+    assert_eq!(dry_resp["result"]["isError"], false);
+    assert_eq!(std::fs::read_dir(&rb_dir).unwrap().count(), 0);
+
+    // Live action persists <snapshot_id>.rollback.json atomically.
+    let live_resp = handle_jsonrpc_request_with_registry(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 702,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_profiles",
+                "arguments": {
+                    "action": "save",
+                    "name": "persist_prof",
+                    "description": "v1",
+                    "store_dir": profile_dir.display().to_string(),
+                    "job": &job,
+                    "confirm_destructive": true
+                }
+            }
+        }),
+        PolicyMode::AllowMutating,
+        &reg_a,
+    )
+    .unwrap();
+    assert_eq!(live_resp["result"]["isError"], false);
+    assert!(
+        ProfileStore::with_dir(&profile_dir)
+            .find_profile("persist_prof")
+            .unwrap()
+            .is_some()
+    );
+    let snap = parse_tool_text(&live_resp)["rollback_snapshot"].clone();
+    let snap_id = snap["snapshot_id"].as_str().unwrap();
+    let snap_file = rb_dir.join(format!("{snap_id}.rollback.json"));
+    assert!(snap_file.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::symlink_metadata(&snap_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Fresh registry B (empty memory, same rollback_dir) verifies from disk.
+    let reg_b = Mutex::new(IssuedSnapshotRegistry::with_dir(&rb_dir).unwrap());
+
+    // Tampered snapshot is rejected with -32003 and leaves the stored file intact.
+    let mut tampered = snap.clone();
+    tampered["restore_hint"] = json!("tampered");
+    let tampered_resp = handle_jsonrpc_request_with_registry(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 703,
+            "method": "guap/rollback",
+            "params": { "snapshot": tampered, "confirm_destructive": true }
+        }),
+        PolicyMode::AllowMutating,
+        &reg_b,
+    )
+    .unwrap();
+    assert_eq!(tampered_resp["error"]["code"], -32003);
+    assert!(snap_file.is_file());
+    assert!(
+        ProfileStore::with_dir(&profile_dir)
+            .find_profile("persist_prof")
+            .unwrap()
+            .is_some()
+    );
+
+    // Authentic snapshot succeeds once on fresh registry B and deletes the file.
+    let ok_rb = handle_jsonrpc_request_with_registry(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 704,
+            "method": "guap/rollback",
+            "params": { "snapshot": &snap, "confirm_destructive": true }
+        }),
+        PolicyMode::AllowMutating,
+        &reg_b,
+    )
+    .unwrap();
+    assert_eq!(ok_rb["result"]["structuredContent"]["rolled_back"], true);
+    assert!(
+        ProfileStore::with_dir(&profile_dir)
+            .find_profile("persist_prof")
+            .unwrap()
+            .is_none()
+    );
+    assert!(!snap_file.exists());
+
+    // Replay fails with -32003 on both B and A.
+    for (req_id, reg) in [(705, &reg_b), (706, &reg_a)] {
+        let replay = handle_jsonrpc_request_with_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "guap/rollback",
+                "params": { "snapshot": &snap, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            reg,
+        )
+        .unwrap();
+        assert_eq!(replay["error"]["code"], -32003);
+    }
+
+    // Reject invalid snapshot IDs and oversized files.
+    for bad_id in [
+        "",
+        "../escape",
+        "a/b",
+        "a\\b",
+        "a\0b",
+        "a\nb",
+        ".hidden",
+        "a..b",
+        "bad!id",
+    ] {
+        assert!(!validate_snapshot_id(bad_id), "expected invalid id: {bad_id:?}");
+    }
+    let long_id = "a".repeat(MAX_SNAPSHOT_ID_LEN + 1);
+    assert!(!validate_snapshot_id(&long_id));
+
+    let oversized_snap =
+        RollbackSnapshot::new("android2rust_profiles", "p", json!({}), "rm", true).with_snapshot_id("rb-oversized-1");
+    let oversized_path = rb_dir.join("rb-oversized-1.rollback.json");
+    std::fs::write(&oversized_path, vec![b' '; MAX_ROLLBACK_FILE_BYTES + 1]).unwrap();
+    let oversized_res = reg_b.lock().unwrap().verify_and_consume(&oversized_snap);
+    assert_eq!(oversized_res.unwrap_err().code, -32003);
+    assert!(oversized_path.is_file());
+
+    // Reject symlinked rollback directory and symlinked snapshot file on Unix.
+    #[cfg(unix)]
+    {
+        let real_dir = tmp.path().join("real_rb");
+        std::fs::create_dir(&real_dir).unwrap();
+        let sym_dir = tmp.path().join("sym_rb");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        assert!(IssuedSnapshotRegistry::with_dir(&sym_dir).is_err());
+
+        let sym_snap =
+            RollbackSnapshot::new("android2rust_profiles", "p", json!({}), "rm", true).with_snapshot_id("rb-symlink-1");
+        let target_file = tmp.path().join("target_snap.json");
+        std::fs::write(&target_file, serde_json::to_vec(&sym_snap).unwrap()).unwrap();
+        let sym_file = rb_dir.join("rb-symlink-1.rollback.json");
+        std::os::unix::fs::symlink(&target_file, &sym_file).unwrap();
+        let sym_res = reg_b.lock().unwrap().verify_and_consume(&sym_snap);
+        assert_eq!(sym_res.unwrap_err().code, -32003);
+        assert!(target_file.is_file());
+    }
+}
