@@ -2,18 +2,14 @@
 
 ## Supported Versions
 
+Active Alpha releases follow GUAP Policy G10 Git tags (latest tagged release: `2026.12.15-7e62`).
+
 | Version | Supported |
 | :--- | :--- |
 | `0.1.x` | :white_check_mark: |
 
 Command-line safety, path quoting integrity, and explicit guards around destructive Android operations (`fastboot flash`, `fastboot erase`, `fastboot format`, `fastboot flashing unlock`, `adb uninstall`, `adb restore`, and destructive shell commands) are top priorities for `android2rust`.
 
-If you discover a security vulnerability, command-injection/quoting edge case, or destructive guard bypass:
-1. **Do not disclose it publicly** via GitHub Issues.
-2. Submit a report privately via GitHub Private Vulnerability Reporting under the Security tab:
-   `https://github.com/TitanHold/android2rust/security/advisories/new`
-3. You will receive an acknowledgment within 48 hours.
-4. A security patch and advisory will be coordinated and released promptly.
 
 ## Reporting a Vulnerability
 
@@ -23,7 +19,7 @@ Please **do not** report security vulnerabilities through public GitHub issues, 
    Open the **Security** tab on [`TitanHold/android2rust`](https://github.com/TitanHold/android2rust/security/advisories/new) and select **Report a vulnerability** to submit a private advisory directly to maintainers.
 2. **Secondary Channel — Email:**  
    If Private Vulnerability Reporting is unavailable, email **security@titanhold.ca** with:
-   - Affected repository name, commit SHA (64-character SHA-256) or release tag
+   - Affected repository name, commit SHA (40-character SHA-1) or release tag
    - Clear description of the issue and potential impact
    - Minimal steps or proof-of-concept to reproduce
    - Any suggested remediation or patches

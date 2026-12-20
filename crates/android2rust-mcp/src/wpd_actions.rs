@@ -235,8 +235,8 @@ impl ActionCommand for MobileFileSearchAction {
         let export_pre_snapshot = export_path_str.map(|out_str| {
             let out_path = Path::new(out_str);
             let sidecar_path = custody_sidecar_path(out_path);
-            let main_snap = capture_path_state("export", out_path);
-            let sidecar_snap = capture_path_state("custody_sidecar", &sidecar_path);
+            let main_snap = capture_path_state("export", out_path, !dry_run);
+            let sidecar_snap = capture_path_state("custody_sidecar", &sidecar_path, !dry_run);
             if main_snap.1 || sidecar_snap.1 {
                 any_too_large = true;
             }
@@ -280,8 +280,8 @@ impl ActionCommand for MobileFileSearchAction {
                     }
                     if let Ok(rel) = safe_relative_copy_path(entry, preserve_tree) {
                         let planned = dest_path.join(rel);
-                        let (snap, too_large) = if overwrite && planned.is_file() {
-                            capture_path_state("copy_out", &planned)
+                        let (snap, non_restorable) = if overwrite && planned.exists() {
+                            capture_path_state("copy_out", &planned, false)
                         } else {
                             (
                                 json!({
@@ -293,7 +293,7 @@ impl ActionCommand for MobileFileSearchAction {
                                 false,
                             )
                         };
-                        if too_large {
+                        if non_restorable {
                             any_too_large = true;
                         }
                         rollback_files.push(snap);
@@ -325,6 +325,11 @@ impl ActionCommand for MobileFileSearchAction {
                 (None, Some(e)) => e.to_string(),
                 (None, None) => String::new(),
             };
+            let hint = if dry_run && any_too_large {
+                "Dry-run preview omitted prior file contents for pre-existing target(s)"
+            } else {
+                "Remove newly copied/exported files (including .custody.json sidecar) and restore any overwritten files"
+            };
             Some(RollbackSnapshot::new(
                 "android2rust_mobile_file_search",
                 target_label,
@@ -337,7 +342,7 @@ impl ActionCommand for MobileFileSearchAction {
                     "export_parent_existed": export_parent_existed,
                     "files": rollback_files,
                 }),
-                "Remove newly copied/exported files (including .custody.json sidecar) and restore any overwritten files",
+                hint,
                 !any_too_large,
             ))
         } else {

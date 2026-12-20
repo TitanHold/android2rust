@@ -206,8 +206,7 @@ jobs:
         env:
           TAG: ${{ steps.get_tag.outputs.tag }}
         run: |
-          VERSION="${TAG#v}"
-          python3 scripts/packaging_hashes.py --repo android2rust --version "$VERSION" --assets-dir dist
+          python3 scripts/packaging_hashes.py --repo android2rust --version "$TAG" --tag "$TAG" --assets-dir dist
           zip -r dist/packaging-manifests-ready.zip packaging
 
       - name: Record Windows Sandbox Review Gate
