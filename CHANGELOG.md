@@ -8,6 +8,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [Unreleased]
 
 ### Added & Changed
+- **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
 - **MCP Pre-Execution Schema Validation & `guap/rollback` (`android2rust-mcp`)**:
   - Advertises `capabilities.experimental.guapRollback = true` in `initialize` while preserving the exact 13-tool surface (`9` read-only + `4` mutating).
   - Enforces `-32003` policy refusals before `-32602` `validate_against_schema` validation across both legacy tools and WPD registry tools (including pre-registry `enforce_conditional_wpd_policy` for `android2rust_mobile_file_search` `copy_out_dir`/`export_path`), and aligns schemas (`command`/`days` on `android2rust_build_command`, `["string", "integer"]` on `android2rust_decode_status` `code`, `command` on `android2rust_report`, and injected `dry_run`/`confirm_destructive` fields).

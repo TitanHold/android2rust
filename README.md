@@ -4,7 +4,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml)
-[![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
+[![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange.svg)](Cargo.toml)
 [![Architecture: 8 Crates](https://img.shields.io/badge/Workspace-8%20Crates-emerald.svg)](Cargo.toml)
 [![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/android2rust-win32)
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(13%20Tools)-purple.svg)](crates/android2rust-mcp)
@@ -163,7 +163,7 @@ Add `mcp.json` to your MCP-compatible client (`command: "android2rust"`, `args: 
 
 ## Building from Source
 
-Requires Rust `1.89+` (2024 edition).
+Requires Rust `1.92+` (2024 edition).
 
 ```powershell
 git clone https://github.com/TitanHold/android2rust.git
