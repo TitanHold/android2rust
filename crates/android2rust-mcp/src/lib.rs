@@ -31,6 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info};
 
 const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ROLLBACK_RECEIPT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SNAPSHOT_ID_LEN: usize = 128;
 const ROLLBACK_FILE_SUFFIX: &str = ".rollback.json";
 static ROLLBACK_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -131,12 +132,12 @@ fn persist_snapshot_atomic(dir: &Path, snapshot: &RollbackSnapshot) -> std::io::
 
     let bytes =
         serde_json::to_vec_pretty(snapshot).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+    if bytes.len() > MAX_ROLLBACK_RECEIPT_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
                 "rollback snapshot '{}' exceeds {} byte limit",
-                snapshot.snapshot_id, MAX_ROLLBACK_FILE_BYTES
+                snapshot.snapshot_id, MAX_ROLLBACK_RECEIPT_BYTES
             ),
         ));
     }
@@ -198,7 +199,7 @@ fn read_verified_snapshot_file(
             snapshot.snapshot_id
         )));
     }
-    if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+    if meta.len() > MAX_ROLLBACK_RECEIPT_BYTES as u64 {
         return Err(JsonRpcError::policy_denied(format!(
             "SAFETY REFUSAL: rollback snapshot '{}' exceeds maximum allowed size",
             snapshot.snapshot_id
@@ -216,14 +217,14 @@ fn read_verified_snapshot_file(
             snapshot.snapshot_id
         ))
     })?;
-    if !open_meta.file_type().is_file() || open_meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+    if !open_meta.file_type().is_file() || open_meta.len() > MAX_ROLLBACK_RECEIPT_BYTES as u64 {
         return Err(JsonRpcError::policy_denied(format!(
             "SAFETY REFUSAL: rollback snapshot '{}' is not a valid bounded regular file",
             snapshot.snapshot_id
         )));
     }
     let mut bytes = Vec::new();
-    file.take((MAX_ROLLBACK_FILE_BYTES + 1) as u64)
+    file.take((MAX_ROLLBACK_RECEIPT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| {
             JsonRpcError::policy_denied(format!(
@@ -231,7 +232,7 @@ fn read_verified_snapshot_file(
                 snapshot.snapshot_id
             ))
         })?;
-    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+    if bytes.len() > MAX_ROLLBACK_RECEIPT_BYTES {
         return Err(JsonRpcError::policy_denied(format!(
             "SAFETY REFUSAL: rollback snapshot '{}' exceeds maximum allowed size",
             snapshot.snapshot_id
