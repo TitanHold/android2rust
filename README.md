@@ -19,7 +19,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 <!-- GUAP-ALPHA-START -->
 ## v1 Alpha Pre-Release & Screenshots
 
-- **Initial v1 Alpha Release (`2026.12.15-7e62`)**: [Android2Rust v1 Alpha (2026.12.15-7e62)](https://github.com/TitanHold/android2rust/releases/tag/2026.12.15-7e62) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
+- **Initial v1 Alpha Release (`2026.12.20-b058`)**: [Android2Rust v1 Alpha (2026.12.20-b058)](https://github.com/TitanHold/android2rust/releases/tag/2026.12.20-b058) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
 
 | Native Win32 (`android2rust-win32.exe`) | Cross-Platform Iced 0.14 (`android2rust-iced`) |
 | :---: | :---: |
