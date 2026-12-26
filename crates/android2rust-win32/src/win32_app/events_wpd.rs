@@ -8,7 +8,7 @@ impl Win32App {
                 let op_labels: Vec<String> = AndroidOperation::ALL.iter().map(|o| o.label().to_string()).collect();
                 let _ = self2.op_combo.items().add(&op_labels);
 
-                let st = self2.state.lock().unwrap();
+                let st = self2.state.lock().unwrap_or_else(|e| e.into_inner());
                 let preset_names: Vec<String> = st.presets.iter().map(|p| p.name.clone()).collect();
                 let _ = self2.preset_combo.items().add(&preset_names);
                 self2.preset_combo.items().select(Some(0));
@@ -102,7 +102,12 @@ impl Win32App {
         ] {
             let app = self.clone();
             ed.on().en_change(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cached_command
+                    .clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -110,7 +115,12 @@ impl Win32App {
         {
             let app = self.clone();
             self.designer.sch_cadence.on().cbn_sel_change(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cached_command
+                    .clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -118,7 +128,12 @@ impl Win32App {
         {
             let app = self.clone();
             self.designer.sch_highest.on().bn_clicked(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cached_command
+                    .clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -266,7 +281,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_apply_preset.on().bn_clicked(move || {
                 if let Some(idx) = app.preset_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(p) = st.presets.get(idx as usize).cloned() {
                         st.apply_preset_preserving_paths(p.job);
                         st.status_message = format!("Applied preset '{}'.", p.name);
@@ -281,7 +296,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_load_prof.on().bn_clicked(move || {
                 if let Some(idx) = app.profile_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(prof) = st.profiles.get(idx as usize).cloned() {
                         st.job = prof.job;
                         st.refresh_derived();
@@ -304,7 +319,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_del_prof.on().bn_clicked(move || {
                 if let Some(idx) = app.profile_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(prof) = st.profiles.get(idx as usize).cloned()
                         && let Ok((_, updated)) = st.store.delete_profile(&prof.id)
                     {
@@ -326,7 +341,7 @@ impl Win32App {
                 let raw = app.designer.import_cmd.text().unwrap_or_default();
                 let parsed = parse_command_line(&raw);
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.job = parsed.job;
                     st.refresh_derived();
                     st.status_message = if parsed.unrecognized_tokens.is_empty() {
@@ -347,7 +362,7 @@ impl Win32App {
             self.designer.btn_copy_sch.on().bn_clicked(move || {
                 let txt = app.designer.sch_preview.text().unwrap_or_default();
                 if copy_to_clipboard(&txt) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.status_message = "Copied schtasks command to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -374,7 +389,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_queue_add.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.add_current_to_batch();
                     app.refresh_status_bar(&st);
                 }
@@ -385,7 +400,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_stop_job.on().bn_clicked(move || {
-                let mut st = app.state.lock().unwrap();
+                let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(tok) = &st.cancel_token {
                     tok.cancel();
                 }
@@ -408,11 +423,11 @@ impl Win32App {
             let app = self.clone();
             self.console_pg.btn_copy_log.on().bn_clicked(move || {
                 let txt = {
-                    let st = app.state.lock().unwrap();
+                    let st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.live_log_lines.iter().cloned().collect::<Vec<_>>().join("\n")
                 };
                 if copy_to_clipboard(&txt) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.status_message = "Copied console log to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -453,7 +468,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_add.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.add_current_to_batch();
                     app.refresh_status_bar(&st);
                 }
@@ -465,7 +480,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.chk_stop_err.on().bn_clicked(move || {
                 let checked = app.batch_pg.chk_stop_err.is_checked();
-                app.state.lock().unwrap().batch_stop_on_error = checked;
+                app.state.lock().unwrap_or_else(|e| e.into_inner()).batch_stop_on_error = checked;
                 Ok(())
             });
         }
@@ -473,7 +488,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_clear_queue.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if !st.is_running {
                         st.batch_items.clear();
                     }
@@ -487,7 +502,7 @@ impl Win32App {
             self.batch_pg.btn_remove.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if !st.is_running && idx < st.batch_items.len() {
                         st.batch_items.remove(idx);
                     }
@@ -503,7 +518,7 @@ impl Win32App {
             let app = self.clone();
             button.on().bn_clicked(move || {
                 let first_destructive = {
-                    let st = app.state.lock().unwrap();
+                    let st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.is_running || st.batch_items.is_empty() {
                         return Ok(());
                     }
@@ -541,7 +556,7 @@ impl Win32App {
                 };
 
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.is_running || st.batch_items.is_empty() {
                         return Ok(());
                     }
@@ -562,7 +577,7 @@ impl Win32App {
             self.batch_pg.btn_reload_hist.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.hist_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(entry) = st.run_history.get(idx).cloned() {
                         st.job = parse_command_line(&entry.command_line).job;
                         st.refresh_derived();
@@ -578,7 +593,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_clear_hist.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = st.store.clear_history();
                     st.run_history.clear();
                 }
@@ -605,7 +620,7 @@ impl Win32App {
             let app = self.clone();
             self.mobile_pg.source_mode_combo.on().cbn_sel_change(move || {
                 let use_live = app.mobile_pg.source_mode_combo.items().selected_index() != Some(1);
-                app.state.lock().unwrap().wpd_use_live = use_live;
+                app.state.lock().unwrap_or_else(|e| e.into_inner()).wpd_use_live = use_live;
                 Ok(())
             });
         }
@@ -615,7 +630,7 @@ impl Win32App {
                 if let Ok(Some(dir)) = pick_folder(app.wnd.hwnd(), "Select Offline Synthetic MTP Fixture Directory") {
                     let _ = app.mobile_pg.dir_edit.set_text(&dir);
                     app.mobile_pg.source_mode_combo.items().select(Some(1));
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.wpd_use_live = false;
                     st.wpd_fixture_dir = dir;
                 }
@@ -684,9 +699,14 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_copy_cmd.on().bn_clicked(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cached_command
+                    .clone();
                 if copy_to_clipboard(&cmd) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.status_message = "Copied command line to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -696,7 +716,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_recipe.on().bn_clicked(move || {
-                let content = serialize_recipe(&app.state.lock().unwrap().job);
+                let content = serialize_recipe(&app.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 app.export_text_artifact(
                     "Export .a2r Recipe",
                     "android_job.a2r",
@@ -710,7 +730,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_bat.on().bn_clicked(move || {
-                let content = build_batch_script(&app.state.lock().unwrap().job);
+                let content = build_batch_script(&app.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 app.export_text_artifact(
                     "Export .bat Script",
                     "android_job.bat",
@@ -724,7 +744,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_ps1.on().bn_clicked(move || {
-                let content = build_powershell_script(&app.state.lock().unwrap().job);
+                let content = build_powershell_script(&app.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 app.export_text_artifact(
                     "Export PowerShell Script",
                     "android_job.ps1",
@@ -738,7 +758,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_sh.on().bn_clicked(move || {
-                let content = build_shell_script(&app.state.lock().unwrap().job);
+                let content = build_shell_script(&app.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 app.export_text_artifact(
                     "Export POSIX Shell Script",
                     "android_job.sh",
@@ -762,7 +782,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_RECIPE,
             Box::new(|a| {
-                let content = serialize_recipe(&a.state.lock().unwrap().job);
+                let content = serialize_recipe(&a.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 a.export_text_artifact(
                     "Export .a2r Recipe",
                     "android_job.a2r",
@@ -775,7 +795,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_BAT,
             Box::new(|a| {
-                let content = build_batch_script(&a.state.lock().unwrap().job);
+                let content = build_batch_script(&a.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 a.export_text_artifact(
                     "Export .bat Script",
                     "android_job.bat",
@@ -788,7 +808,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_PS1,
             Box::new(|a| {
-                let content = build_powershell_script(&a.state.lock().unwrap().job);
+                let content = build_powershell_script(&a.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 a.export_text_artifact(
                     "Export PowerShell Script",
                     "android_job.ps1",
@@ -801,7 +821,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_SH,
             Box::new(|a| {
-                let content = build_shell_script(&a.state.lock().unwrap().job);
+                let content = build_shell_script(&a.state.lock().unwrap_or_else(|e| e.into_inner()).job);
                 a.export_text_artifact(
                     "Export Shell Script",
                     "android_job.sh",
@@ -833,7 +853,7 @@ impl Win32App {
             IDM_RESET_JOB,
             Box::new(|a| {
                 {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.job = AndroidJob::default();
                     st.refresh_derived();
                     st.status_message = "Reset to default Device Inventory job.".to_string();
@@ -844,9 +864,9 @@ impl Win32App {
         wire_menu(
             IDM_COPY_CMD,
             Box::new(|a| {
-                let cmd = a.state.lock().unwrap().cached_command.clone();
+                let cmd = a.state.lock().unwrap_or_else(|e| e.into_inner()).cached_command.clone();
                 if copy_to_clipboard(&cmd) {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.status_message = "Copied command line to clipboard.".to_string();
                     a.refresh_status_bar(&st);
                 }
@@ -857,7 +877,7 @@ impl Win32App {
             IDM_QUEUE_ADD,
             Box::new(|a| {
                 {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.add_current_to_batch();
                     a.refresh_status_bar(&st);
                 }
@@ -869,7 +889,7 @@ impl Win32App {
         wire_menu(
             IDM_STOP_JOB,
             Box::new(|a| {
-                let mut st = a.state.lock().unwrap();
+                let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(tok) = &st.cancel_token {
                     tok.cancel();
                 }
@@ -881,7 +901,7 @@ impl Win32App {
         wire_menu(
             IDM_ABOUT,
             Box::new(|a| {
-                let st = a.state.lock().unwrap();
+                let st = a.state.lock().unwrap_or_else(|e| e.into_inner());
                 let adb = st
                     .env
                     .adb_path
@@ -988,14 +1008,14 @@ impl Win32App {
 
     pub(super) fn set_wpd_status(&self, msg: &str) {
         let _ = self.mobile_pg.status_lbl.hwnd().SetWindowText(msg);
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.wpd_status = msg.to_string();
         st.status_message = msg.to_string();
         self.refresh_status_bar(&st);
     }
 
     pub(super) fn refresh_wpd_results_list(&self) {
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.mobile_pg.results_list.set_redraw(false);
         let _ = self.mobile_pg.results_list.items().delete_all();
         for e in &st.wpd_results {
@@ -1035,7 +1055,7 @@ impl Win32App {
             return;
         }
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.wpd_scanning {
                 return;
             }
@@ -1054,7 +1074,7 @@ impl Win32App {
             let app2 = app.clone();
             app.wnd.run_ui_thread(move || {
                 let msg = {
-                    let mut st = app2.state.lock().unwrap();
+                    let mut st = app2.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.wpd_scanning = false;
                     match res {
                         Ok(devs) if devs.is_empty() => {
@@ -1095,7 +1115,7 @@ impl Win32App {
             return;
         }
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.wpd_scanning {
                 return;
             }
@@ -1114,7 +1134,7 @@ impl Win32App {
             let app2 = app.clone();
             app.wnd.run_ui_thread(move || {
                 let msg = {
-                    let mut st = app2.state.lock().unwrap();
+                    let mut st = app2.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.wpd_scanning = false;
                     match res {
                         Ok(entries) => {
@@ -1137,7 +1157,7 @@ impl Win32App {
 
     pub(super) fn run_wpd_copy_out(&self) {
         {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.wpd_scanning {
                 return;
             }
@@ -1152,7 +1172,7 @@ impl Win32App {
             .collect();
 
         let entries: Vec<_> = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.wpd_results.is_empty() {
                 drop(st);
                 self.set_wpd_status("No WPD/MTP search results to copy out.");
@@ -1172,7 +1192,7 @@ impl Win32App {
             return;
         };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.wpd_scanning {
                 return;
             }
@@ -1197,7 +1217,7 @@ impl Win32App {
             let app2 = app.clone();
             app.wnd.run_ui_thread(move || {
                 {
-                    let mut st = app2.state.lock().unwrap();
+                    let mut st = app2.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.wpd_scanning = false;
                 }
                 match res {
@@ -1210,7 +1230,7 @@ impl Win32App {
     }
 
     pub(super) fn export_wpd_table(&self, fmt: ExportFormat, default_name: &str, ext: &str, filter: (&str, &str)) {
-        let entries = self.state.lock().unwrap().wpd_results.clone();
+        let entries = self.state.lock().unwrap_or_else(|e| e.into_inner()).wpd_results.clone();
         if entries.is_empty() {
             self.set_wpd_status("Run a WPD/MTP search before exporting.");
             return;

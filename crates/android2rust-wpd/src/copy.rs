@@ -10,7 +10,7 @@ use crate::source::MtpDeviceSource;
     any(target_os = "linux", target_os = "android"),
     any(target_arch = "aarch64", target_arch = "arm")
 ))]
-const UNIX_O_NOFOLLOW: i32 = 0x10000;
+const UNIX_O_NOFOLLOW: i32 = 0x8000;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "android"),
@@ -382,6 +382,17 @@ pub fn copy_out(
         let mut writer = BufWriter::new(file);
         match source.copy_object_to(&entry.device_id, &entry.object_id, &mut writer, opts.max_copy_bytes) {
             Ok(bytes_written) => {
+                let file = match writer.into_inner() {
+                    Ok(f) => f,
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&final_path);
+                        return Err(WpdError::Io(err.into_error()));
+                    }
+                };
+                if let Err(err) = file.sync_all() {
+                    let _ = std::fs::remove_file(&final_path);
+                    return Err(WpdError::Io(err));
+                }
                 records.push(CopyOutRecord {
                     device_id: entry.device_id.clone(),
                     object_id: entry.object_id.clone(),
