@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use android2rust_mcp::{
-    PolicyMode, SERVER_NAME, SERVER_VERSION, get_tools_manifest, run_stdio_server_with_policy_and_rollback_dir,
+    PolicyMode, SERVER_NAME, SERVER_VERSION, get_tools_manifest, run_stdio_server_with_policy_and_options,
 };
 use std::path::PathBuf;
 use std::process;
@@ -12,6 +12,7 @@ struct CliOptions {
     allow_mutating: bool,
     dry_run_only: bool,
     rollback_dir: Option<PathBuf>,
+    protected_roots: Vec<PathBuf>,
     log_level: String,
     show_help: bool,
     show_version: bool,
@@ -46,6 +47,15 @@ where
                 }
                 opts.rollback_dir = Some(PathBuf::from(dir));
             }
+            "--protected-root" => {
+                let dir = iter
+                    .next()
+                    .ok_or_else(|| "missing required value for --protected-root".to_string())?;
+                if dir.is_empty() {
+                    return Err("--protected-root path must not be empty".to_string());
+                }
+                opts.protected_roots.push(PathBuf::from(dir));
+            }
             "--help" | "-h" => opts.show_help = true,
             "--version" | "-V" => opts.show_version = true,
             other => {
@@ -56,6 +66,11 @@ where
                         return Err("--rollback-dir path must not be empty".to_string());
                     }
                     opts.rollback_dir = Some(PathBuf::from(dir));
+                } else if let Some(dir) = other.strip_prefix("--protected-root=") {
+                    if dir.is_empty() {
+                        return Err("--protected-root path must not be empty".to_string());
+                    }
+                    opts.protected_roots.push(PathBuf::from(dir));
                 }
             }
         }
@@ -83,6 +98,7 @@ fn main() {
                --allow-mutating       Permit mutating tools (run, report, profiles save/delete, mobile_file_search copy_out/export, wpd_delete) with confirm_destructive=true [default: ReadOnlyOnly]\n\
                --dry-run-only         Permit dry_run=true previews of mutating tools while denying live mutations (-32003); overrides --allow-mutating\n\
                --rollback-dir <PATH>  Directory for persistent cross-process rollback snapshot authentication (optional)\n\
+               --protected-root <PATH>  Forbid writes inside this directory (repeatable)\n\
                --log-level <LEVEL>    Log level filter sent to stderr [default: warn]\n\
                -h, --help             Print help\n\
                -V, --version          Print version"
@@ -103,7 +119,9 @@ fn main() {
 
     let policy = PolicyMode::from_flags(opts.allow_mutating, opts.dry_run_only);
     let _ = android2rust_core::logging::init_logging(&opts.log_level, None);
-    if let Err(e) = run_stdio_server_with_policy_and_rollback_dir(policy, opts.rollback_dir.as_deref()) {
+    if let Err(e) =
+        run_stdio_server_with_policy_and_options(policy, opts.rollback_dir.as_deref(), &opts.protected_roots)
+    {
         eprintln!("android2rust-mcp fatal error: {e}");
         process::exit(1);
     }

@@ -5,15 +5,19 @@ use super::{
 use crate::model::ForensicOptions;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 const MAX_ABX_INTERNED: usize = 65_535;
 const MAX_ABX_TOKENS: usize = 200_000;
 const MAX_ABX_DEPTH: usize = 128;
+const MAX_ABX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 struct AbxCursor<'a> {
     buf: &'a [u8],
     pos: usize,
-    interned: Vec<String>,
+    interned: Vec<Arc<str>>,
+    decoded_bytes: usize,
+    budget_exceeded: bool,
 }
 
 impl<'a> AbxCursor<'a> {
@@ -22,7 +26,19 @@ impl<'a> AbxCursor<'a> {
             buf,
             pos: start,
             interned: Vec::new(),
+            decoded_bytes: 0,
+            budget_exceeded: false,
         }
+    }
+
+    fn charge_bytes(&mut self, amount: usize) -> Option<()> {
+        let next = self.decoded_bytes.saturating_add(amount);
+        if next > MAX_ABX_DECODED_BYTES {
+            self.budget_exceeded = true;
+            return None;
+        }
+        self.decoded_bytes = next;
+        Some(())
     }
 
     fn read_u8(&mut self) -> Option<u8> {
@@ -67,27 +83,35 @@ impl<'a> AbxCursor<'a> {
     fn read_utf8_len_u16(&mut self) -> Option<String> {
         let len = usize::from(self.read_u16()?);
         let raw = self.read_bytes(len)?;
+        self.charge_bytes(len)?;
         Some(String::from_utf8_lossy(raw).into_owned())
     }
 
-    fn read_interned(&mut self) -> Option<String> {
+    /// Returns `(value, is_newly_defined)` so callers only scan interned strings once.
+    fn read_interned(&mut self) -> Option<(Arc<str>, bool)> {
         let idx = self.read_u16()?;
         if idx == 0xFFFF {
-            let s = self.read_utf8_len_u16()?;
+            let s: Arc<str> = Arc::from(self.read_utf8_len_u16()?);
             if self.interned.len() < MAX_ABX_INTERNED {
-                self.interned.push(s.clone());
+                self.interned.push(Arc::clone(&s));
             }
-            Some(s)
+            Some((s, true))
         } else {
-            self.interned.get(usize::from(idx)).cloned()
+            let s = Arc::clone(self.interned.get(usize::from(idx))?);
+            self.charge_bytes(s.len())?;
+            Some((s, false))
         }
     }
 
-    fn decode_typed_value(&mut self, dtype: u8) -> Option<(String, Option<i64>)> {
+    /// Returns `(value, optional_i64, should_scan_permissions)`.
+    fn decode_typed_value(&mut self, dtype: u8) -> Option<(Arc<str>, Option<i64>, bool)> {
         match dtype {
-            0x10 => Some(("null".to_string(), None)),
-            0x20 => Some((self.read_utf8_len_u16()?, None)),
-            0x30 => Some((self.read_interned()?, None)),
+            0x10 => Some((Arc::from("null"), None, false)),
+            0x20 => Some((Arc::from(self.read_utf8_len_u16()?), None, true)),
+            0x30 => {
+                let (s, is_new) = self.read_interned()?;
+                Some((s, None, is_new))
+            }
             0x40 => {
                 let len = usize::from(self.read_u16()?);
                 let raw = self.read_bytes(len)?;
@@ -97,25 +121,28 @@ impl<'a> AbxCursor<'a> {
                 } else {
                     hex
                 };
-                Some((s, None))
+                self.charge_bytes(s.len())?;
+                Some((Arc::from(s), None, false))
             }
             0x50 => {
                 let len = usize::from(self.read_u16()?);
                 let raw = self.read_bytes(len)?;
                 let hex = encode_hex_lower(&raw[..raw.len().min(32)]);
-                Some((format!("base64-bytes({} B): {hex}", raw.len()), None))
+                let s = format!("base64-bytes({} B): {hex}", raw.len());
+                self.charge_bytes(s.len())?;
+                Some((Arc::from(s), None, false))
             }
-            0x60 => Some((self.read_i32()?.to_string(), None)),
-            0x70 => Some((format!("0x{:x}", self.read_u32()?), None)),
+            0x60 => Some((Arc::from(self.read_i32()?.to_string()), None, false)),
+            0x70 => Some((Arc::from(format!("0x{:x}", self.read_u32()?)), None, false)),
             0x80 => {
                 let v = self.read_i64()?;
-                Some((v.to_string(), Some(v)))
+                Some((Arc::from(v.to_string()), Some(v), false))
             }
-            0x90 => Some((format!("0x{:x}", self.read_u64()?), None)),
-            0xA0 => Some((f32::from_bits(self.read_u32()?).to_string(), None)),
-            0xB0 => Some((f64::from_bits(self.read_u64()?).to_string(), None)),
-            0xC0 => Some(("true".to_string(), None)),
-            0xD0 => Some(("false".to_string(), None)),
+            0x90 => Some((Arc::from(format!("0x{:x}", self.read_u64()?)), None, false)),
+            0xA0 => Some((Arc::from(f32::from_bits(self.read_u32()?).to_string()), None, false)),
+            0xB0 => Some((Arc::from(f64::from_bits(self.read_u64()?).to_string()), None, false)),
+            0xC0 => Some((Arc::from("true"), None, false)),
+            0xD0 => Some((Arc::from("false"), None, false)),
             _ => None,
         }
     }
@@ -134,7 +161,7 @@ pub(super) fn inspect_abx_bytes(
     let mut warnings = Vec::new();
 
     let mut cur = AbxCursor::new(bytes, 4);
-    let mut tag_stack: Vec<String> = Vec::new();
+    let mut tag_stack: Vec<Arc<str>> = Vec::new();
     let mut element_count = 0usize;
     let mut attr_count = 0usize;
     let mut tokens = 0usize;
@@ -152,11 +179,18 @@ pub(super) fn inspect_abx_bytes(
             1 => break, // END_DOCUMENT
             2 => {
                 // START_TAG
-                let Some(tag) = cur.read_interned() else {
-                    warnings.push(format!(
-                        "Truncated or invalid ABX START_TAG at byte offset {}.",
-                        cur.pos
-                    ));
+                let Some((tag, _)) = cur.read_interned() else {
+                    if cur.budget_exceeded {
+                        warnings.push(format!(
+                            "ABX decoded output exceeded safety budget ({} MiB); stopping parse safely.",
+                            MAX_ABX_DECODED_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "Truncated or invalid ABX START_TAG at byte offset {}.",
+                            cur.pos
+                        ));
+                    }
                     break;
                 };
                 if tag_stack.len() >= MAX_ABX_DEPTH {
@@ -166,9 +200,9 @@ pub(super) fn inspect_abx_bytes(
                     break;
                 }
                 element_count += 1;
-                tag_stack.push(tag.clone());
+                tag_stack.push(Arc::clone(&tag));
                 if entries.len() < opts.max_entries {
-                    let elem_path = tag_stack.join("/");
+                    let elem_path = tag_stack.iter().map(Arc::as_ref).collect::<Vec<_>>().join("/");
                     entries.push(ForensicEntry {
                         category: "ABX Element".to_string(),
                         name: elem_path,
@@ -180,29 +214,50 @@ pub(super) fn inspect_abx_bytes(
             3 => {
                 // END_TAG
                 if cur.read_interned().is_none() {
-                    warnings.push(format!("Truncated or invalid ABX END_TAG at byte offset {}.", cur.pos));
+                    if cur.budget_exceeded {
+                        warnings.push(format!(
+                            "ABX decoded output exceeded safety budget ({} MiB); stopping parse safely.",
+                            MAX_ABX_DECODED_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        warnings.push(format!("Truncated or invalid ABX END_TAG at byte offset {}.", cur.pos));
+                    }
                     break;
                 }
                 let _ = tag_stack.pop();
             }
             15 => {
                 // ATTRIBUTE (0x0F)
-                let Some(attr_name) = cur.read_interned() else {
-                    warnings.push(format!(
-                        "Truncated or invalid ABX ATTRIBUTE name at byte offset {}.",
-                        cur.pos
-                    ));
+                let Some((attr_name, _)) = cur.read_interned() else {
+                    if cur.budget_exceeded {
+                        warnings.push(format!(
+                            "ABX decoded output exceeded safety budget ({} MiB); stopping parse safely.",
+                            MAX_ABX_DECODED_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "Truncated or invalid ABX ATTRIBUTE name at byte offset {}.",
+                            cur.pos
+                        ));
+                    }
                     break;
                 };
-                let Some((val_str, long_val)) = cur.decode_typed_value(dtype) else {
-                    warnings.push(format!(
-                        "Unsupported or truncated ABX value type 0x{dtype:02x} for attribute '{attr_name}' at offset {}.",
-                        cur.pos
-                    ));
+                let Some((val_str, long_val, scan_perms)) = cur.decode_typed_value(dtype) else {
+                    if cur.budget_exceeded {
+                        warnings.push(format!(
+                            "ABX decoded output exceeded safety budget ({} MiB); stopping parse safely.",
+                            MAX_ABX_DECODED_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "Unsupported or truncated ABX value type 0x{dtype:02x} for attribute '{attr_name}' at offset {}.",
+                            cur.pos
+                        ));
+                    }
                     break;
                 };
                 attr_count += 1;
-                if opts.extract_manifest_permissions {
+                if scan_perms && opts.extract_manifest_permissions {
                     collect_permissions_from_str(&val_str, &mut permissions);
                 }
                 let want_entry = entries.len() < opts.max_entries;
@@ -215,9 +270,10 @@ pub(super) fn inspect_abx_bytes(
                     let elem_path = if tag_stack.is_empty() {
                         "<root>".to_string()
                     } else {
-                        tag_stack.join("/")
+                        tag_stack.iter().map(Arc::as_ref).collect::<Vec<_>>().join("/")
                     };
                     let full_name = format!("{elem_path}@{attr_name}");
+                    let val_owned = val_str.to_string();
                     match (want_entry, timeline_ts) {
                         (true, Some(ts)) => {
                             timeline.push(TimelineEvent {
@@ -225,12 +281,12 @@ pub(super) fn inspect_abx_bytes(
                                 source: "ABX".to_string(),
                                 category: "ABX Timestamp".to_string(),
                                 target: full_name.clone(),
-                                detail: val_str.clone(),
+                                detail: val_owned.clone(),
                             });
                             entries.push(ForensicEntry {
                                 category: "ABX Attribute".to_string(),
                                 name: full_name,
-                                detail: val_str,
+                                detail: val_owned,
                                 size_bytes: None,
                             });
                         }
@@ -240,14 +296,14 @@ pub(super) fn inspect_abx_bytes(
                                 source: "ABX".to_string(),
                                 category: "ABX Timestamp".to_string(),
                                 target: full_name,
-                                detail: val_str,
+                                detail: val_owned,
                             });
                         }
                         (true, None) => {
                             entries.push(ForensicEntry {
                                 category: "ABX Attribute".to_string(),
                                 name: full_name,
-                                detail: val_str,
+                                detail: val_owned,
                                 size_bytes: None,
                             });
                         }
@@ -257,24 +313,31 @@ pub(super) fn inspect_abx_bytes(
             }
             4..=10 => {
                 // TEXT (4), CDSECT (5), ENTITY_REF (6), IGNORABLE_WHITESPACE (7), PI (8), COMMENT (9), DOCDECL (10)
-                let Some((txt, _)) = cur.decode_typed_value(dtype) else {
-                    warnings.push(format!(
-                        "Unsupported or truncated ABX event {event} (type 0x{dtype:02x}) at offset {}.",
-                        cur.pos
-                    ));
+                let Some((txt, _, scan_perms)) = cur.decode_typed_value(dtype) else {
+                    if cur.budget_exceeded {
+                        warnings.push(format!(
+                            "ABX decoded output exceeded safety budget ({} MiB); stopping parse safely.",
+                            MAX_ABX_DECODED_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "Unsupported or truncated ABX event {event} (type 0x{dtype:02x}) at offset {}.",
+                            cur.pos
+                        ));
+                    }
                     break;
                 };
                 if event == 4 {
                     let trimmed = txt.trim();
                     if !trimmed.is_empty() {
-                        if opts.extract_manifest_permissions {
+                        if scan_perms && opts.extract_manifest_permissions {
                             collect_permissions_from_str(trimmed, &mut permissions);
                         }
                         if entries.len() < opts.max_entries {
                             let elem_path = if tag_stack.is_empty() {
                                 "<root>".to_string()
                             } else {
-                                tag_stack.join("/")
+                                tag_stack.iter().map(Arc::as_ref).collect::<Vec<_>>().join("/")
                             };
                             entries.push(ForensicEntry {
                                 category: "ABX Text".to_string(),

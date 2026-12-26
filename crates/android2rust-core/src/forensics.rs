@@ -713,6 +713,8 @@ fn inspect_apk_zip_bytes(
     }
 
     let mut manifest_meta = Vec::new();
+    let mut manifest_inspected = false;
+    let mut duplicate_manifest_warned = false;
     let mut timeline_cap = opts.max_entries.min(500);
 
     for ze in &zip_entries {
@@ -766,6 +768,17 @@ fn inspect_apk_zip_bytes(
         }
 
         if ze.name == "AndroidManifest.xml" {
+            if manifest_inspected {
+                if !duplicate_manifest_warned {
+                    warnings.push(
+                        "Archive contains duplicate AndroidManifest.xml entries (potential Master Key / zip-bomb anomaly); skipping duplicate manifest parses."
+                            .to_string(),
+                    );
+                    duplicate_manifest_warned = true;
+                }
+                continue;
+            }
+            manifest_inspected = true;
             if let Some((manifest_bytes, truncated)) = extract_zip_entry_bytes(bytes, ze) {
                 if truncated {
                     warnings.push(format!(
@@ -878,9 +891,11 @@ fn parse_zip_central_directory(bytes: &[u8]) -> Option<(Vec<ZipEntryMeta>, usize
         return None;
     }
 
+    const MAX_ZIP_ENTRIES: usize = 200_000;
     let mut pos = cd_offset;
     let mut out = Vec::with_capacity(total_entries.min(4096));
-    while pos.checked_add(46).is_some_and(|end| end <= bytes.len())
+    while out.len() < MAX_ZIP_ENTRIES
+        && pos.checked_add(46).is_some_and(|end| end <= bytes.len())
         && bytes.get(pos..pos + 4) == Some(b"PK\x01\x02".as_slice())
     {
         let method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);

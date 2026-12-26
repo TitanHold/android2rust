@@ -183,26 +183,31 @@ fn slugify(name: &str) -> String {
 }
 
 fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    use std::io::Write;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        anyhow::bail!("Refusing to overwrite symlink '{}'", path.display());
     }
+    std::fs::create_dir_all(parent)?;
     let json = serde_json::to_string_pretty(value)?;
     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("data.json");
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = path.with_file_name(format!("{fname}.{}.{}.tmp", std::process::id(), nanos));
-    std::fs::write(&tmp_path, json)?;
-    if std::fs::rename(&tmp_path, path).is_err() {
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
-        }
-        if let Err(err) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err.into());
-        }
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{fname}."))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    tmp.write_all(json.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        anyhow::bail!("Refusing to overwrite symlink '{}'", path.display());
     }
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
