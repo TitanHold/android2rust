@@ -23,7 +23,6 @@ android2rust-report.workspace = true
 android2rust-wpd.workspace = true
 guap-table.workspace = true
 guap-export.workspace = true
-guap-gui-win32.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 tracing.workspace = true

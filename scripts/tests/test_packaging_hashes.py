@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -381,22 +382,50 @@ class PackagingHashesTest(unittest.TestCase):
             try:
                 formula = root / "packaging/homebrew/android2rust.rb"
                 formula.unlink()
-                os.symlink(ext_path, formula)
-                self.assertEqual(
-                    packaging_hashes.main(
-                        [
-                            "--repo",
-                            "android2rust",
-                            "--version",
-                            "2026.12.15-08aa",
-                            "--assets-dir",
-                            str(assets),
-                            "--root",
-                            str(root),
-                        ]
-                    ),
-                    1,
-                )
+                try:
+                    os.symlink(ext_path, formula)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    formula.write_text("placeholder", encoding="utf-8")
+                    target_formula = os.path.abspath(formula)
+                    orig_islink = os.path.islink
+                    with mock.patch(
+                        "os.path.islink",
+                        side_effect=lambda p: os.path.abspath(p) == target_formula
+                        or orig_islink(p),
+                    ):
+                        self.assertEqual(
+                            packaging_hashes.main(
+                                [
+                                    "--repo",
+                                    "android2rust",
+                                    "--version",
+                                    "2026.12.15-08aa",
+                                    "--assets-dir",
+                                    str(assets),
+                                    "--root",
+                                    str(root),
+                                ]
+                            ),
+                            1,
+                        )
+                else:
+                    self.assertEqual(
+                        packaging_hashes.main(
+                            [
+                                "--repo",
+                                "android2rust",
+                                "--version",
+                                "2026.12.15-08aa",
+                                "--assets-dir",
+                                str(assets),
+                                "--root",
+                                str(root),
+                            ]
+                        ),
+                        1,
+                    )
                 self.assertEqual(ext_path.read_text(encoding="utf-8"), "external")
             finally:
                 ext_path.unlink(missing_ok=True)
