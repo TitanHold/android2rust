@@ -13,7 +13,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
   - Classified non-system `adb reboot` / `fastboot reboot` targets (`bootloader`, `recovery`, `fastbootd`, `sideload`) as destructive in `AndroidJob::destructive_reasons()` so confirmation gates protect CLI (`--yes`), GUIs, and MCP (`confirm_destructive: true`) while leaving `RebootTarget::System` non-destructive.
   - Enforced `FILE_ATTRIBUTE_REPARSE_POINT` / `FILE_FLAG_OPEN_REPARSE_POINT` Windows reparse-point checks across `android2rust-mcp` rollback directory/file operations, `android2rust-core::profiles::atomic_write_json`, and `android2rust-wpd::copy`.
   - Tightened `guap/rollback` policy-first ordering under `AllowMutating` (`-32003` before `-32602` snapshot validation) and returned errors on invalid `format` values during `android2rust_report` dry-run previews.
-  - Replaced `checked_add` arithmetic in ZIP Local-vs-Central header validation (`forensics.rs`).
+  - Replaced unchecked arithmetic with `checked_add` in ZIP Local-vs-Central header validation (`forensics.rs`).
 - **CI & Docs Parity**: Removed the unreachable `cargo` block from `.github/dependabot.yml` (sibling `../guap-kit` path deps cannot be fetched by Dependabot; RustSec advisories remain enforced by `cargo-deny` in `ci.yml`), clarified that `android2rust-iced` uses `tiny-skia` software rendering (no `wgpu`), and aligned docs/help text to Windows/Linux `x86_64`, 8 crates, and 13 MCP tools.
 - **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
 - **MCP Pre-Execution Schema Validation & `guap/rollback` (`android2rust-mcp`)**:
