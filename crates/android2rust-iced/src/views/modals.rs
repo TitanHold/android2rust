@@ -295,7 +295,7 @@ fn view_about_modal(app: &App) -> Element<'_, Message> {
         ))
         .size(17),
         rule::horizontal(1),
-        text("Cross-Platform Iced 0.14 Edition (wgpu + tiny-skia CPU fallback)").size(13),
+        text("Cross-Platform Iced 0.14 Edition (tiny-skia pure-Rust CPU renderer)").size(13),
         text("Part of the GUAP Ecosystem (guap.ca) • Licensed under Apache-2.0").size(12),
         text(format!("Host OS: {}", app.env.os)).size(12),
         text(format!("ADB Path: {adb_path}")).size(12),

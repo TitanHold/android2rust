@@ -1010,7 +1010,9 @@ fn check_zip_local_vs_central(bytes: &[u8], ze: &ZipEntryMeta) -> Option<String>
     let local_comp = u32::from_le_bytes([hdr[18], hdr[19], hdr[20], hdr[21]]);
     let local_uncomp = u32::from_le_bytes([hdr[22], hdr[23], hdr[24], hdr[25]]);
     let local_name_len = u16::from_le_bytes([hdr[26], hdr[27]]) as usize;
-    let Some(local_name_bytes) = bytes.get(off + 30..off + 30 + local_name_len) else {
+    let local_name_start = off.checked_add(30)?;
+    let local_name_end = local_name_start.checked_add(local_name_len)?;
+    let Some(local_name_bytes) = bytes.get(local_name_start..local_name_end) else {
         return Some(format!(
             "ZIP Local Header filename for '{}' extends past EOF.",
             ze.name.escape_default()

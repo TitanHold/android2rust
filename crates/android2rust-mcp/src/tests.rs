@@ -2025,3 +2025,37 @@ fn mcp_persistent_rollback_dir_cross_instance_auth_replay_tamper_and_dry_run() {
         assert!(target_file.is_file());
     }
 }
+
+#[test]
+fn mcp_allow_mutating_rollback_policy_precedes_params_and_rejects_bad_preview_format() {
+    let malformed = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "guap/rollback",
+            "params": { "snapshot": "malformed" }
+        }),
+        PolicyMode::AllowMutating,
+    )
+    .unwrap();
+    assert_eq!(malformed["error"]["code"], -32003);
+
+    let bad_fmt_preview = handle_jsonrpc_request_with_policy(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 902,
+            "method": "tools/call",
+            "params": {
+                "name": "android2rust_report",
+                "arguments": {
+                    "output": "out.html",
+                    "format": "bogus-format",
+                    "dry_run": true
+                }
+            }
+        }),
+        PolicyMode::DryRunOnly,
+    )
+    .unwrap();
+    assert_eq!(bad_fmt_preview["result"]["isError"], true);
+}

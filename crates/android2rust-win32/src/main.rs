@@ -92,7 +92,7 @@ fn main() {
     #[cfg(not(windows))]
     {
         let _ = launch_args;
-        eprintln!("android2rust-win32 is a Windows-native Win32 binary. Run `android2rust-iced` on Linux/macOS.");
+        eprintln!("android2rust-win32 is a Windows-native Win32 binary. Run `android2rust-iced` on Linux.");
         std::process::exit(1);
     }
 }

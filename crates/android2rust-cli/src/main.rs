@@ -48,7 +48,7 @@ fn install_signal_handler(cancel: CancelToken) {
     author = "Android2Rust Contributors",
     version,
     about = "100% pure-Rust ADB & Fastboot GUI launcher, offline Android forensics workstation, CLI orchestrator, and MCP server",
-    long_about = "Build, validate, import (.a2r / CLI), inspect (.apk / .ab / .db / XML), dry-run, execute, schedule, and audit Android Platform-Tools workflows in pure Rust.\n\nInvoke without arguments or run `android2rust gui` to launch the native desktop console (`android2rust-win32` on Windows, `android2rust-iced` on Linux/macOS or via `--iced`)."
+    long_about = "Build, validate, import (.a2r / CLI), inspect (.apk / .ab / .db / XML), dry-run, execute, schedule, and audit Android Platform-Tools workflows in pure Rust.\n\nInvoke without arguments or run `android2rust gui` to launch the native desktop console (`android2rust-win32` on Windows, `android2rust-iced` on Linux or via `--iced`)."
 )]
 pub struct Cli {
     /// Logging verbosity level (error, warn, info, debug, trace)
@@ -106,7 +106,7 @@ pub enum Commands {
     /// Search files across WPD/MTP devices or an offline directory fixture (alias for `mtp search`)
     #[command(name = "mobile-search")]
     MobileSearch(MobileSearchArgs),
-    /// Launch the desktop GUI (`android2rust-win32` on Windows, `android2rust-iced` on Linux/macOS or with `--iced`)
+    /// Launch the desktop GUI (`android2rust-win32` on Windows, `android2rust-iced` on Linux or with `--iced`)
     Gui(GuiArgs),
 }
 

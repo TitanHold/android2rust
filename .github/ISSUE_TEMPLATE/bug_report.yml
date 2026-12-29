@@ -26,7 +26,6 @@ body:
         - Windows 10
         - Windows Server / Hyper-V / VM over RDP
         - Linux (X11 / Wayland)
-        - macOS (Apple Silicon / Intel)
     validations:
       required: true
 

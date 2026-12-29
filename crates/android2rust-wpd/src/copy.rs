@@ -51,9 +51,24 @@ fn apply_unix_nofollow(opts: &mut OpenOptions) {
             opts.custom_flags(UNIX_O_NOFOLLOW);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = opts;
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
     }
 }
 
@@ -235,7 +250,7 @@ fn ensure_safe_parent_dir(canon_dest: &Path, target_path: &Path) -> Result<(), W
         cur.push(seg);
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if is_symlink_or_reparse(&meta) {
                     return Err(WpdError::PathTraversal(format!(
                         "refusing to traverse symlink directory '{}'",
                         cur.display()
@@ -252,7 +267,7 @@ fn ensure_safe_parent_dir(canon_dest: &Path, target_path: &Path) -> Result<(), W
                 Ok(()) => {}
                 Err(ce) if ce.kind() == ErrorKind::AlreadyExists => {
                     let meta = std::fs::symlink_metadata(&cur)?;
-                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                         return Err(WpdError::PathTraversal(format!(
                             "refusing to use symlink or non-directory '{}'",
                             cur.display()
@@ -287,7 +302,7 @@ fn ensure_safe_parent_dir(canon_dest: &Path, target_path: &Path) -> Result<(), W
 fn open_unique_output_file(target_path: &Path, overwrite: bool) -> Result<(PathBuf, std::fs::File), WpdError> {
     if overwrite {
         if let Ok(meta) = std::fs::symlink_metadata(target_path)
-            && meta.file_type().is_symlink()
+            && is_symlink_or_reparse(&meta)
         {
             return Err(WpdError::PathTraversal(format!(
                 "refusing to overwrite symlink '{}'",
