@@ -217,7 +217,6 @@ dependencies = [
  "chrono",
  "embed-resource",
  "guap-export",
- "guap-gui-win32",
  "guap-table",
  "tracing",
  "winsafe",
@@ -1482,19 +1481,6 @@ dependencies = [
  "iced",
  "regex",
  "rfd",
- "serde_json",
- "tracing",
-]
-
-[[package]]
-name = "guap-gui-win32"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "guap-export",
- "guap-mcp",
- "guap-table",
- "regex",
  "serde_json",
  "tracing",
 ]

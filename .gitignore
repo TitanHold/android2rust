@@ -13,3 +13,7 @@ target
 
 # Rust compiler ICE dumps
 rustc-ice-*.txt
+
+# Python test caches
+__pycache__/
+*.pyc
