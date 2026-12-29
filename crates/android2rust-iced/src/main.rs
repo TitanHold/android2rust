@@ -58,7 +58,7 @@ where
             "--help" | "-h" => {
                 println!(
                     "android2rust-iced [--source PATH] [--target TARGET] [--serial SERIAL] [--recipe FILE] [--profile NAME] [--cockpit]\n\
-                     Launch the cross-platform Iced desktop console for android2rust (Linux, macOS, Windows)."
+                     Launch the cross-platform Iced desktop console for android2rust (Linux and Windows)."
                 );
                 std::process::exit(0);
             }

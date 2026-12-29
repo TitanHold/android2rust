@@ -65,10 +65,7 @@ fn env_reports_host_os() {
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.to_lowercase().contains("windows")
-            || s.to_lowercase().contains("linux")
-            || s.to_lowercase().contains("macos")
-            || s.to_lowercase().contains("os")
+        s.to_lowercase().contains("windows") || s.to_lowercase().contains("linux") || s.to_lowercase().contains("os")
     );
 }
 

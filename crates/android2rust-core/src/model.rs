@@ -628,6 +628,19 @@ impl AndroidJob {
             }
             AndroidOperation::RestoreAb => reasons.push("adb restore (overwrites app data)".to_string()),
             AndroidOperation::Sideload => reasons.push("adb sideload (flashes OTA update ZIP)".to_string()),
+            AndroidOperation::Reboot | AndroidOperation::FastbootReboot
+                if self.reboot_target != RebootTarget::System =>
+            {
+                let tool_word = if self.operation == AndroidOperation::FastbootReboot {
+                    "fastboot"
+                } else {
+                    "adb"
+                };
+                reasons.push(format!(
+                    "{tool_word} reboot {} (transitions device out of OS into maintenance/flashing mode)",
+                    self.reboot_target.as_arg().unwrap_or("system")
+                ));
+            }
             AndroidOperation::UninstallPackage => {
                 if self.package_opts.keep_data {
                     reasons.push("adb uninstall -k (removes package, keeping data)".to_string());
@@ -734,6 +747,36 @@ mod tests {
         job.target_path.clear();
         job.fastboot_opts.wipe_userdata = true;
         assert!(!job.is_destructive());
+
+        // Non-system reboot targets require confirmation; plain reboot to system stays non-destructive
+        for op in [AndroidOperation::Reboot, AndroidOperation::FastbootReboot] {
+            let sys_reboot = AndroidJob {
+                operation: op,
+                tool: op.default_tool(),
+                reboot_target: RebootTarget::System,
+                ..Default::default()
+            };
+            assert!(!sys_reboot.is_destructive());
+
+            for target in [
+                RebootTarget::Bootloader,
+                RebootTarget::Recovery,
+                RebootTarget::Fastbootd,
+                RebootTarget::Sideload,
+            ] {
+                let reboot = AndroidJob {
+                    operation: op,
+                    tool: op.default_tool(),
+                    reboot_target: target,
+                    ..Default::default()
+                };
+                assert!(
+                    reboot.is_destructive(),
+                    "{op:?} to {target:?} must be classified as destructive"
+                );
+                assert!(reboot.destructive_reasons()[0].contains("reboot"));
+            }
+        }
     }
 
     #[test]

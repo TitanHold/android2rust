@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Cross-platform pure-Rust Iced 0.14 desktop management & Android forensics console (Linux, macOS, and Windows)"
+description = "Cross-platform pure-Rust Iced 0.14 desktop management & Android forensics console (Linux and Windows)"
 
 [lints]
 workspace = true

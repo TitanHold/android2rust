@@ -182,6 +182,19 @@ fn slugify(name: &str) -> String {
     }
 }
 
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     use std::io::Write;
     let parent = match path.parent() {
@@ -189,7 +202,7 @@ fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()
         _ => Path::new("."),
     };
     if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
+        && is_symlink_or_reparse(&meta)
     {
         anyhow::bail!("Refusing to overwrite symlink '{}'", path.display());
     }
@@ -203,7 +216,7 @@ fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()
     tmp.write_all(json.as_bytes())?;
     tmp.as_file().sync_all()?;
     if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
+        && is_symlink_or_reparse(&meta)
     {
         anyhow::bail!("Refusing to overwrite symlink '{}'", path.display());
     }

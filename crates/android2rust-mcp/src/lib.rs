@@ -207,7 +207,7 @@ fn ensure_rollback_dir(dir: &Path) -> std::io::Result<()> {
     }
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("rollback directory '{}' must not be a symlink", dir.display()),
@@ -223,7 +223,7 @@ fn ensure_rollback_dir(dir: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(dir)?;
             let meta = fs::symlink_metadata(dir)?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("rollback directory '{}' must be a real directory", dir.display()),
@@ -249,7 +249,7 @@ fn verify_existing_rollback_dir(dir: &Path) -> Result<(), JsonRpcError> {
             dir.display()
         ))
     })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(JsonRpcError::policy_denied(format!(
             "SAFETY REFUSAL: rollback directory '{}' must be a non-symlink directory",
             dir.display()
@@ -275,7 +275,7 @@ fn persist_snapshot_atomic(dir: &Path, snapshot: &RollbackSnapshot) -> std::io::
         ));
     }
     let dir_meta = fs::symlink_metadata(dir)?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("rollback directory '{}' must be a non-symlink directory", dir.display()),
@@ -309,6 +309,7 @@ fn persist_snapshot_atomic(dir: &Path, snapshot: &RollbackSnapshot) -> std::io::
     let write_res = (|| -> std::io::Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
+        apply_open_no_symlink(&mut opts);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -323,6 +324,19 @@ fn persist_snapshot_atomic(dir: &Path, snapshot: &RollbackSnapshot) -> std::io::
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(&dst_path)
+        && (is_symlink_or_reparse(&meta) || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to overwrite symlink or non-regular rollback file '{}'",
+                dst_path.display()
+            ),
+        ));
     }
 
     if let Err(err) = fs::rename(&tmp_path, &dst_path) {
@@ -1796,6 +1810,22 @@ fn handle_jsonrpc_request_with_registry_and_roots(
                     "SAFETY REFUSAL: guap/rollback requires dry_run=true under DryRunOnly policy",
                 ));
             }
+            if policy == PolicyMode::AllowMutating
+                && req
+                    .get("params")
+                    .and_then(|p| p.get("dry_run"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+                && req
+                    .get("params")
+                    .and_then(|p| p.get("confirm_destructive"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                return err_resp(JsonRpcError::policy_denied(
+                    "SAFETY REFUSAL: guap/rollback requires confirm_destructive=true under AllowMutating policy",
+                ));
+            }
             let Some(params) = req.get("params").and_then(Value::as_object) else {
                 return err_resp(JsonRpcError::invalid_params("guap/rollback requires a 'params' object"));
             };
@@ -2059,16 +2089,17 @@ fn handle_jsonrpc_request_with_registry_and_roots(
                 } else {
                     let out_str = exec_args["output"].as_str().unwrap_or("");
                     let fmt_str = exec_args["format"].as_str().unwrap_or("html");
-                    let format = ReportFormat::parse(fmt_str).unwrap_or(ReportFormat::Html);
                     let tl_opt = exec_args["timeline_output"].as_str().filter(|s| !s.trim().is_empty());
-                    let snapshot = build_report_rollback_snapshot(out_str, format, tl_opt, true);
-                    Ok(json!({
-                        "dry_run": true,
-                        "tool": tool_name,
-                        "applied": false,
-                        "arguments": exec_args,
-                        "rollback_snapshot": snapshot,
-                    }))
+                    ReportFormat::parse(fmt_str).map_err(|e| e.to_string()).map(|format| {
+                        let snapshot = build_report_rollback_snapshot(out_str, format, tl_opt, true);
+                        json!({
+                            "dry_run": true,
+                            "tool": tool_name,
+                            "applied": false,
+                            "arguments": exec_args,
+                            "rollback_snapshot": snapshot,
+                        })
+                    })
                 }
             } else {
                 call_tool(tool_name, &exec_args)
