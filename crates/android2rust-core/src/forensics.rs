@@ -612,7 +612,7 @@ fn parse_tar_headers(
             });
         }
 
-        let data_blocks = size.div_ceil(512) as usize;
+        let data_blocks = usize::try_from(size.div_ceil(512)).unwrap_or(usize::MAX);
         offset = offset
             .saturating_add(512)
             .saturating_add(data_blocks.saturating_mul(512));
@@ -1127,7 +1127,7 @@ fn scan_android_permissions(bytes: &[u8]) -> BTreeSet<String> {
         for chunk in bytes.as_chunks::<2>().0 {
             let u = u16::from_le_bytes(*chunk);
             if (0x20..=0x7E).contains(&u) {
-                units.push(u as u8);
+                units.push(u8::try_from(u).unwrap_or(b' '));
             } else {
                 units.push(b' ');
             }

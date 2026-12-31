@@ -128,7 +128,7 @@ impl Drop for PropVariantGuard {
     fn drop(&mut self) {
         // SAFETY: `self.0` is an initialized `PROPVARIANT` owned by `PropVariantGuard` and cleared once on drop.
         unsafe {
-            let _ = PropVariantClear(&mut self.0);
+            let _ = PropVariantClear(&raw mut self.0);
         }
     }
 }
@@ -147,31 +147,22 @@ impl OpenDeviceGuard {
             unsafe { CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER) }.map_err(map_win_err)?;
 
         let app_name = HSTRING::from("android2rust-wpd");
-        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and all `PROPERTYKEY`/`HSTRING` arguments are valid.
-        unsafe {
-            client_info
-                .SetStringValue(&WPD_CLIENT_NAME, &app_name)
-                .map_err(map_win_err)?;
-            client_info
-                .SetUnsignedIntegerValue(&WPD_CLIENT_MAJOR_VERSION, 1)
-                .map_err(map_win_err)?;
-            client_info
-                .SetUnsignedIntegerValue(&WPD_CLIENT_MINOR_VERSION, 0)
-                .map_err(map_win_err)?;
-            client_info
-                .SetUnsignedIntegerValue(&WPD_CLIENT_REVISION, 0)
-                .map_err(map_win_err)?;
-            client_info
-                .SetUnsignedIntegerValue(
-                    &WPD_CLIENT_DESIRED_ACCESS,
-                    if writable {
-                        GENERIC_READ_WRITE_ACCESS
-                    } else {
-                        GENERIC_READ_ACCESS
-                    },
-                )
-                .map_err(map_win_err)?;
-        }
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and `WPD_CLIENT_NAME`/`app_name` are valid.
+        unsafe { client_info.SetStringValue(&WPD_CLIENT_NAME, &app_name) }.map_err(map_win_err)?;
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and `WPD_CLIENT_MAJOR_VERSION` is a valid key.
+        unsafe { client_info.SetUnsignedIntegerValue(&WPD_CLIENT_MAJOR_VERSION, 1) }.map_err(map_win_err)?;
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and `WPD_CLIENT_MINOR_VERSION` is a valid key.
+        unsafe { client_info.SetUnsignedIntegerValue(&WPD_CLIENT_MINOR_VERSION, 0) }.map_err(map_win_err)?;
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and `WPD_CLIENT_REVISION` is a valid key.
+        unsafe { client_info.SetUnsignedIntegerValue(&WPD_CLIENT_REVISION, 0) }.map_err(map_win_err)?;
+        let desired_access = if writable {
+            GENERIC_READ_WRITE_ACCESS
+        } else {
+            GENERIC_READ_ACCESS
+        };
+        // SAFETY: `client_info` is a valid `IPortableDeviceValues` COM interface and `WPD_CLIENT_DESIRED_ACCESS` is a valid key.
+        unsafe { client_info.SetUnsignedIntegerValue(&WPD_CLIENT_DESIRED_ACCESS, desired_access) }
+            .map_err(map_win_err)?;
 
         let dev_hstr = HSTRING::from(pnp_device_id);
         // SAFETY: `device` and `client_info` are valid WPD COM interfaces and `dev_hstr` is a valid `HSTRING` PnP ID.
@@ -213,13 +204,13 @@ fn read_manager_string(
 ) -> String {
     let mut len: u32 = 0;
     // SAFETY: `mgr` is a valid `IPortableDeviceManager`, `dev_id` is NUL-terminated UTF-16, and null `PWSTR` queries the required `u16` length into `len`.
-    let res = unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR::null(), &mut len) };
+    let res = unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR::null(), &raw mut len) };
     if res.is_err() || len == 0 {
         return String::new();
     }
     let mut buf: Vec<u16> = vec![0u16; len as usize];
     // SAFETY: `buf` is allocated with `len` writable `u16` code units matching the size returned by the first call.
-    if unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR(buf.as_mut_ptr()), &mut len) }.is_err() {
+    if unsafe { getter(mgr, PCWSTR(dev_id.as_ptr()), PWSTR(buf.as_mut_ptr()), &raw mut len) }.is_err() {
         return String::new();
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -237,7 +228,7 @@ fn enum_child_ids(content: &IPortableDeviceContent, parent_id: &str) -> Result<V
         let mut batch = CoTaskMemPwstrVec::new(64);
         let mut fetched: u32 = 0;
         // SAFETY: `enum_ids` is valid, `batch.0` is a 64-slot `PWSTR` slice freed on drop, and `fetched` is a valid out-pointer.
-        let hr = unsafe { enum_ids.Next(&mut batch.0, &mut fetched) };
+        let hr = unsafe { enum_ids.Next(&mut batch.0, &raw mut fetched) };
         if hr.is_err() {
             return Err(map_win_err(windows::core::Error::from(hr)));
         }
@@ -300,20 +291,22 @@ fn get_opt_u64(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<u64> {
     // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard` for cleanup.
     let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
     let pv = PropVariantGuard(raw_pv);
-    // SAFETY: `pv.0` is a valid `PROPVARIANT` from `GetValue`, and union members are read only on matching `vt`.
-    unsafe {
-        let vt = pv.0.Anonymous.Anonymous.vt;
-        if vt == VT_UI8 {
-            Some(pv.0.Anonymous.Anonymous.Anonymous.uhVal)
-        } else if vt == VT_UI4 {
-            Some(u64::from(pv.0.Anonymous.Anonymous.Anonymous.ulVal))
-        } else if vt == VT_I8 {
-            u64::try_from(pv.0.Anonymous.Anonymous.Anonymous.hVal).ok()
-        } else if vt == VT_I4 {
-            u64::try_from(pv.0.Anonymous.Anonymous.Anonymous.lVal).ok()
-        } else {
-            None
-        }
+    // SAFETY: `pv.0` is a valid `PROPVARIANT` from `GetValue`.
+    let inner = unsafe { &pv.0.Anonymous.Anonymous };
+    if inner.vt == VT_UI8 {
+        // SAFETY: `vt == VT_UI8` guarantees `uhVal` is active.
+        Some(unsafe { inner.Anonymous.uhVal })
+    } else if inner.vt == VT_UI4 {
+        // SAFETY: `vt == VT_UI4` guarantees `ulVal` is active.
+        Some(u64::from(unsafe { inner.Anonymous.ulVal }))
+    } else if inner.vt == VT_I8 {
+        // SAFETY: `vt == VT_I8` guarantees `hVal` is active.
+        u64::try_from(unsafe { inner.Anonymous.hVal }).ok()
+    } else if inner.vt == VT_I4 {
+        // SAFETY: `vt == VT_I4` guarantees `lVal` is active.
+        u64::try_from(unsafe { inner.Anonymous.lVal }).ok()
+    } else {
+        None
     }
 }
 
@@ -326,14 +319,14 @@ fn get_opt_bool(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<bool>
     // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard`.
     let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
     let pv = PropVariantGuard(raw_pv);
-    // SAFETY: `pv.0` is an initialized `PROPVARIANT`, and `boolVal` is read only when `vt == VT_BOOL`.
-    unsafe {
-        let vt = pv.0.Anonymous.Anonymous.vt;
-        if vt == VT_BOOL {
-            Some(pv.0.Anonymous.Anonymous.Anonymous.boolVal.as_bool())
-        } else {
-            None
-        }
+    // SAFETY: `pv.0` is an initialized `PROPVARIANT`.
+    let inner = unsafe { &pv.0.Anonymous.Anonymous };
+    if inner.vt == VT_BOOL {
+        // SAFETY: `vt == VT_BOOL` guarantees `boolVal` is active.
+        let b = unsafe { inner.Anonymous.boolVal };
+        Some(b.as_bool())
+    } else {
+        None
     }
 }
 
@@ -341,35 +334,40 @@ fn get_opt_datetime(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<D
     // SAFETY: `vals` and `key` are valid; returned `PROPVARIANT` is wrapped in `PropVariantGuard`.
     let raw_pv = unsafe { vals.GetValue(key) }.ok()?;
     let pv = PropVariantGuard(raw_pv);
-    // SAFETY: `pv.0` is an initialized `PROPVARIANT`, and each union field (`date`, `filetime`, `pwszVal`, `bstrVal`) is accessed only when `vt` matches.
-    unsafe {
-        let vt = pv.0.Anonymous.Anonymous.vt;
-        if vt == VT_DATE {
-            let mut st = SYSTEMTIME::default();
-            if VariantTimeToSystemTime(pv.0.Anonymous.Anonymous.Anonymous.date, &mut st) != 0 {
-                return systemtime_to_utc(&st);
-            }
-        } else if vt == VT_FILETIME {
-            let ft = pv.0.Anonymous.Anonymous.Anonymous.filetime;
-            let raw = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
-            // Windows FILETIME epoch: 1601-01-01, 100ns ticks; Unix epoch offset = 11644473600s
-            const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
-            if raw >= UNIX_EPOCH_TICKS {
-                let delta = raw - UNIX_EPOCH_TICKS;
-                let secs = (delta / 10_000_000) as i64;
-                let nanos = ((delta % 10_000_000) * 100) as u32;
-                return Utc.timestamp_opt(secs, nanos).single();
-            }
-        } else if vt == VT_LPWSTR {
-            let p = pv.0.Anonymous.Anonymous.Anonymous.pwszVal;
-            if !p.is_null() {
-                let s = p.to_string().unwrap_or_default();
-                return parse_wpd_datetime_str(&s);
-            }
-        } else if vt == VT_BSTR {
-            let b = &pv.0.Anonymous.Anonymous.Anonymous.bstrVal;
-            return parse_wpd_datetime_str(&b.to_string());
+    // SAFETY: `pv.0` is an initialized `PROPVARIANT`.
+    let inner = unsafe { &pv.0.Anonymous.Anonymous };
+    if inner.vt == VT_DATE {
+        // SAFETY: `vt == VT_DATE` guarantees `date` is active.
+        let date = unsafe { inner.Anonymous.date };
+        let mut st = SYSTEMTIME::default();
+        // SAFETY: `st` is a valid stack out-pointer for `VariantTimeToSystemTime`.
+        if unsafe { VariantTimeToSystemTime(date, &raw mut st) } != 0 {
+            return systemtime_to_utc(&st);
         }
+    } else if inner.vt == VT_FILETIME {
+        // SAFETY: `vt == VT_FILETIME` guarantees `filetime` is active.
+        let ft = unsafe { inner.Anonymous.filetime };
+        let raw = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+        // Windows FILETIME epoch: 1601-01-01, 100ns ticks; Unix epoch offset = 11644473600s
+        const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+        if raw >= UNIX_EPOCH_TICKS {
+            let delta = raw - UNIX_EPOCH_TICKS;
+            let secs = i64::try_from(delta / 10_000_000).ok()?;
+            let nanos = u32::try_from((delta % 10_000_000) * 100).ok()?;
+            return Utc.timestamp_opt(secs, nanos).single();
+        }
+    } else if inner.vt == VT_LPWSTR {
+        // SAFETY: `vt == VT_LPWSTR` guarantees `pwszVal` is active.
+        let p = unsafe { inner.Anonymous.pwszVal };
+        if !p.is_null() {
+            // SAFETY: `p` is non-null NUL-terminated UTF-16 owned by `pv` for this scope.
+            let s = unsafe { p.to_string() }.unwrap_or_default();
+            return parse_wpd_datetime_str(&s);
+        }
+    } else if inner.vt == VT_BSTR {
+        // SAFETY: `vt == VT_BSTR` guarantees `bstrVal` is active.
+        let b = unsafe { &inner.Anonymous.bstrVal };
+        return parse_wpd_datetime_str(&b.to_string());
     }
     None
 }
@@ -439,14 +437,14 @@ impl MtpDeviceSource for LiveWpdSource {
 
         let mut count: u32 = 0;
         // SAFETY: Passing a null `PWSTR` array queries the connected portable device count into `count`.
-        unsafe { mgr.GetDevices(std::ptr::null_mut(), &mut count) }.map_err(map_win_err)?;
+        unsafe { mgr.GetDevices(std::ptr::null_mut(), &raw mut count) }.map_err(map_win_err)?;
         if count == 0 {
             return Ok(Vec::new());
         }
 
         let mut ids = CoTaskMemPwstrVec::new(count as usize);
         // SAFETY: `ids.0` has `count` writable `PWSTR` slots freed on drop by `CoTaskMemPwstrVec`.
-        unsafe { mgr.GetDevices(ids.0.as_mut_ptr(), &mut count) }.map_err(map_win_err)?;
+        unsafe { mgr.GetDevices(ids.0.as_mut_ptr(), &raw mut count) }.map_err(map_win_err)?;
 
         let mut devices = Vec::with_capacity(count as usize);
         for ptr in ids.0.iter().take(count as usize) {
@@ -658,8 +656,8 @@ impl MtpDeviceSource for LiveWpdSource {
                 &obj_h,
                 &WPD_RESOURCE_DEFAULT,
                 STGM_READ.0,
-                &mut opt_buf_size,
-                &mut stream_opt,
+                &raw mut opt_buf_size,
+                &raw mut stream_opt,
             )
         }
         .map_err(map_win_err)?;
@@ -670,6 +668,7 @@ impl MtpDeviceSource for LiveWpdSource {
         })?;
 
         let chunk_size = (opt_buf_size as usize).clamp(16 * 1024, 1024 * 1024);
+        let chunk_size_u32 = u32::try_from(chunk_size).unwrap_or(u32::MAX);
         let mut buf = vec![0u8; chunk_size];
         let mut total: u64 = 0;
 
@@ -678,9 +677,9 @@ impl MtpDeviceSource for LiveWpdSource {
             // SAFETY: `stream` is a valid `IStream`, `buf` provides `chunk_size` writable bytes, and `bytes_read` is a valid out-pointer.
             let hr = unsafe {
                 stream.Read(
-                    buf.as_mut_ptr() as *mut c_void,
-                    chunk_size as u32,
-                    Some(&mut bytes_read),
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    chunk_size_u32,
+                    Some(&raw mut bytes_read),
                 )
             };
             if hr.is_err() {
@@ -725,29 +724,31 @@ impl MtpDeviceSource for LiveWpdSource {
 
         let mut wide: Vec<u16> = object_id.encode_utf16().chain(std::iter::once(0)).collect();
         let mut pv = PROPVARIANT::default();
-        // SAFETY: `pv` borrows NUL-terminated `wide` only across `prop_col.Add(&pv)` (which deep-copies the `PROPVARIANT`) and resets `pv` to `VT_EMPTY`/null before `wide` drops; `content.Delete` deletes the single collected object ID without recursion.
-        unsafe {
-            {
-                let inner = &mut *pv.Anonymous.Anonymous;
-                inner.vt = VT_LPWSTR;
-                inner.Anonymous.pwszVal = PWSTR(wide.as_mut_ptr());
-            }
-            // Keep `wide` alive across `Add` (Add copies the string into the collection); zero pv before drop.
-            let add_res = prop_col.Add(&pv);
-            {
-                let inner = &mut *pv.Anonymous.Anonymous;
-                inner.vt = Default::default();
-                inner.Anonymous.pwszVal = PWSTR::null();
-            }
-            add_res.map_err(map_win_err)?;
-            content
-                .Delete(
-                    PORTABLE_DEVICE_DELETE_NO_RECURSION.0 as u32,
-                    &prop_col,
-                    std::ptr::null_mut(),
-                )
-                .map_err(map_win_err)?;
+        {
+            // SAFETY: `pv` is an initialized `PROPVARIANT` whose inner `ManuallyDrop` struct is valid to mutably access.
+            let inner = unsafe { &mut *pv.Anonymous.Anonymous };
+            inner.vt = VT_LPWSTR;
+            inner.Anonymous.pwszVal = PWSTR(wide.as_mut_ptr());
         }
+        // Keep `wide` alive across `Add` (Add copies the string into the collection); zero pv before drop.
+        // SAFETY: `prop_col` is a valid `IPortableDevicePropVariantCollection` and `pv` holds a valid `VT_LPWSTR`.
+        let add_res = unsafe { prop_col.Add(&raw const pv) };
+        {
+            // SAFETY: `pv` is an initialized `PROPVARIANT`; resetting `vt` and `pwszVal` prevents double-free/dangling pointer.
+            let inner = unsafe { &mut *pv.Anonymous.Anonymous };
+            inner.vt = Default::default();
+            inner.Anonymous.pwszVal = PWSTR::null();
+        }
+        add_res.map_err(map_win_err)?;
+        // SAFETY: `content` and `prop_col` are valid WPD COM interfaces for single-object non-recursive deletion.
+        unsafe {
+            content.Delete(
+                PORTABLE_DEVICE_DELETE_NO_RECURSION.0 as u32,
+                &prop_col,
+                std::ptr::null_mut(),
+            )
+        }
+        .map_err(map_win_err)?;
         Ok(())
     }
 }

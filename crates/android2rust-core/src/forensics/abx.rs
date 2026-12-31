@@ -390,6 +390,7 @@ pub(super) fn inspect_abx_bytes(
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
 mod tests {
     use super::*;
 

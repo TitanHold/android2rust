@@ -11,7 +11,7 @@ impl Win32App {
 
     pub(super) fn layout_active_tab_page(&self, active_idx: u32) {
         for (i, pg) in self.tab_pages.iter().enumerate() {
-            if i as u32 != active_idx {
+            if i != active_idx as usize {
                 let _ = pg.hwnd().ShowWindow(co::SW::HIDE);
             }
         }
@@ -41,7 +41,7 @@ impl Win32App {
         let j = &st.job;
 
         if let Some(pos) = AndroidOperation::ALL.iter().position(|&o| o == j.operation) {
-            self.op_combo.items().select(Some(pos as u32));
+            self.op_combo.items().select(u32::try_from(pos).ok());
         }
         let _ = self.serial_edit.set_text(&j.serial);
         let _ = self.src_edit.set_text(&j.source_path);
@@ -669,7 +669,9 @@ impl Win32App {
 
         if let Some(p) = pct {
             st.live_progress_pct = p;
-            self.console_pg.progress.set_position(p.clamp(0.0, 100.0) as u32);
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = p.clamp(0.0, 100.0) as u32;
+            self.console_pg.progress.set_position(pos);
         }
         if let Some(s) = summary {
             st.live_summary = s;
@@ -684,7 +686,7 @@ impl Win32App {
             .collect::<Vec<_>>()
             .join("\r\n");
         let _ = self.console_pg.raw_log_edit.set_text(&tail);
-        let len = tail.encode_utf16().count() as i32;
+        let len = i32::try_from(tail.encode_utf16().count()).unwrap_or(i32::MAX);
         self.console_pg.raw_log_edit.set_selection(len, len);
 
         let sum_txt = format!(
@@ -707,7 +709,9 @@ impl Win32App {
             if res.status_info.is_success {
                 st.live_progress_pct = 100.0;
             }
-            self.console_pg.progress.set_position(st.live_progress_pct as u32);
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = st.live_progress_pct.clamp(0.0, 100.0) as u32;
+            self.console_pg.progress.set_position(pos);
             st.live_summary = res.summary.clone();
             st.status_message = format!(
                 "{} finished: {} ({} records)",

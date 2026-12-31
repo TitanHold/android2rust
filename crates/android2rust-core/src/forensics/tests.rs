@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use super::*;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;

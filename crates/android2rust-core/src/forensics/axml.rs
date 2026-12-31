@@ -513,6 +513,7 @@ fn extract_tag_slice<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
 mod tests {
     use super::*;
 
