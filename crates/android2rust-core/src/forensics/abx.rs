@@ -401,6 +401,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "wall-clock latency assertion under Miri interpreter")]
     fn abx_lazy_tag_path_avoids_quadratic_joins_past_entry_cap() {
         let mut abx = b"ABX\0".to_vec();
         abx.push(0x00); // START_DOCUMENT
