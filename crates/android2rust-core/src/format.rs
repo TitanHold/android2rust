@@ -33,7 +33,8 @@ pub fn format_duration(secs: f64) -> String {
     } else if secs < 60.0 {
         format!("{secs:.2} s")
     } else {
-        let total = secs as u64;
+        #[allow(clippy::cast_possible_truncation)]
+        let total = secs.clamp(0.0, (u64::MAX / 2) as f64) as u64;
         let mins = total / 60;
         let rem = secs - (mins as f64 * 60.0);
         if mins < 60 {

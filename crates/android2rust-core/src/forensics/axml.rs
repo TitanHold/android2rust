@@ -513,10 +513,12 @@ fn extract_tag_slice<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "wall-clock latency assertion under Miri interpreter")]
     fn binary_axml_string_pool_aliasing_and_overlapping_bombs_stay_bounded() {
         // 1. Aliasing bomb: 50,000 entries all pointing to a single 32 KiB UTF-16 string
         // Naive decoding would allocate 50,000 * 32 KiB = 1.6 GiB; s_pos dedup decodes it once.

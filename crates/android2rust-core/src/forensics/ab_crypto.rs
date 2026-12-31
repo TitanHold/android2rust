@@ -280,11 +280,11 @@ pub(super) fn encrypt_ab_v5_for_test(plaintext: &[u8], password: &str, rounds: u
     let checksum = pbkdf2_hmac_array::<Sha1, 32>(&mk_utf8, &checksum_salt, rounds);
 
     let mut blob_plain = Vec::new();
-    blob_plain.push(master_iv.len() as u8);
+    blob_plain.push(u8::try_from(master_iv.len()).unwrap_or(u8::MAX));
     blob_plain.extend_from_slice(&master_iv);
-    blob_plain.push(master_key.len() as u8);
+    blob_plain.push(u8::try_from(master_key.len()).unwrap_or(u8::MAX));
     blob_plain.extend_from_slice(&master_key);
-    blob_plain.push(checksum.len() as u8);
+    blob_plain.push(u8::try_from(checksum.len()).unwrap_or(u8::MAX));
     blob_plain.extend_from_slice(&checksum);
 
     let mut blob_buf = blob_plain.clone();

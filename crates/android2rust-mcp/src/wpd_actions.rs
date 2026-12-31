@@ -163,7 +163,9 @@ impl ActionCommand for MobileFileSearchAction {
             content_type: args["mime"].as_str().map(str::to_string),
             extension: args["ext"].as_str().map(str::to_string),
             include_folders: args["include_folders"].as_bool().unwrap_or(false),
-            max_results: args["max_results"].as_u64().map(|n| n as usize),
+            max_results: args["max_results"]
+                .as_u64()
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
         };
         query
             .validate()
@@ -570,8 +572,11 @@ pub(super) fn parse_mcp_table_query(schema: &TableSchema, args: &Value) -> Resul
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect::<Vec<_>>()
     });
-    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-    let limit = args["limit"].as_u64().map(|n| n as usize);
+    let offset = args["offset"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let limit = args["limit"].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     let _ = SortDirection::Asc;
     Ok(TableQuery {
         filter,

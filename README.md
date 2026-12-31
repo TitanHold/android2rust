@@ -194,6 +194,7 @@ Explore the full [**`android2rust` Project Wiki**](https://github.com/TitanHold/
 - [WPD/MTP Mobile File Search](https://github.com/TitanHold/android2rust/wiki/WPD-MTP-Mobile-File-Search)
 - [CLI Reference](https://github.com/TitanHold/android2rust/wiki/CLI-Reference)
 - [MCP Server Guide (`android2rust-mcp`)](https://github.com/TitanHold/android2rust/wiki/MCP-Server-Guide)
+- [Security & Stability / Standards & Hardening](https://github.com/TitanHold/android2rust/wiki/Security-and-Stability) — implements the ecosystem `#![forbid(unsafe_code)]`, `[workspace.lints]`, `nextest`/Miri, `cargo deny`, and UI consolidation standards ([`guap-kit/docs/RUST_HARDENING_STANDARDS.md`](https://github.com/TitanHold/guap-kit/blob/main/docs/RUST_HARDENING_STANDARDS.md))
 
 ## License
 

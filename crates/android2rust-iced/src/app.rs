@@ -1226,7 +1226,8 @@ impl App {
                     self.wpd_table_data
                         .rows
                         .get(idx)
-                        .and_then(|r| self.wpd_results.get(r.id as usize).cloned())
+                        .and_then(|r| usize::try_from(r.id).ok())
+                        .and_then(|id| self.wpd_results.get(id).cloned())
                         .into_iter()
                         .collect::<Vec<_>>()
                 } else {
