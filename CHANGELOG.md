@@ -7,6 +7,9 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 
 ## [Unreleased]
 
+### Removed
+- **Legacy Win32 Desktop UI Retirement**: Removed the standalone Win32 desktop console crate and WinSafe dependency, consolidating the desktop UI onto cross-platform `android2rust-iced` (`iced 0.14` with `tiny-skia` software rendering, `#![forbid(unsafe_code)]`).
+
 ### Added & Changed
 - **Dependency Security Fix (`RUSTSEC-2026-0724`)**: Updated `zbus` `5.19.0 -> 5.19.2` (`zbus_macros 5.19.2`, `zvariant 5.15.2`, `zvariant_utils 4.2.1`) in `Cargo.lock` so `cargo deny --locked check advisories bans licenses sources` passes cleanly.
 - **Safety & Audit Hardening**:
@@ -25,7 +28,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [0.1.0] - 2026-11-22
 
 ### Added
-- **Modular 7-Crate Pure-Rust Workspace (MSRV `1.89`)**: `android2rust-core`, `android2rust-runner`, `android2rust-report`, `android2rust-mcp`, `android2rust-cli`, `android2rust-win32`, and `android2rust-iced`.
+- **Modular Pure-Rust Workspace (MSRV `1.89`)**: `android2rust-core`, `android2rust-runner`, `android2rust-report`, `android2rust-mcp`, `android2rust-cli`, and `android2rust-iced` (plus legacy Win32 console retired in Unreleased).
 - **ADB, Fastboot & Forensic Job Engine (`android2rust-core`)**: Covers `adb` (devices, props, packages, APK install/uninstall/disable, push/pull, `.ab` backup/restore, logcat, bugreport, dumpsys, sideload, shell, reboot), `fastboot` (devices, getvar, flash, boot, erase, format, unlock/lock, reboot), and pure-Rust offline artifact inspection (`.apk`/ZIP + `AndroidManifest.xml` permissions, `.ab` zlib TAR backup unpacking, SQLite 3 schema/WAL header inspection, `shared_prefs` XML keys, and `getprop`/`logcat` dumps), plus bidirectional CLI & `.a2r` recipe parsers, `.bat`/`.ps1`/`.sh`/`schtasks` exports, status-code decoder, 8 presets, and persistent profiles/history.
 - **Hostile-Evidence Parser Hardening & Modern Android DFIR**:
   - Added Android 12+ `ABX\0` binary XML parser (`forensics/abx.rs`), structured binary AXML / plaintext `AndroidManifest.xml` security extraction (`forensics/axml.rs`, including `debuggable`, `allowBackup`, `usesCleartextTraffic`, `testOnly`, `networkSecurityConfig`, and exported component counts), and `adb bugreport` `.zip` inspection (`forensics/bugreport.rs` covering `dumpstate`, `usagestats`, `package`, `account`, tombstones, and ANRs).
@@ -34,7 +37,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 - **Live Streaming Runner & Offline Forensic Executor (`android2rust-runner`)**: Discovers `adb` and `fastboot` from `PATH` and Android SDK locations, runs with `CREATE_NO_WINDOW` on Windows, parses device rows, `getprop`, `pm list packages`, transfer `%`, `logcat`, and `fastboot` output in real time, supports non-destructive dry-run simulation and offline forensic execution, and computes dual SHA-256 + SHA-512 chain-of-custody hashes.
 - **Air-Gapped Audit Reports (`android2rust-report`)**: Generates standalone offline HTML (with interactive filtering and light/dark toggle), JSON, Markdown, and Timeline CSV/JSONL audit reports from live runs, log files, or raw `.apk`/`.ab`/`.db`/`bugreport.zip` artifacts.
 - **Model Context Protocol Server (`android2rust-mcp` & `android2rust mcp`)**: JSON-RPC 2.0 `stdio` MCP server exposing 10 tools (`case_id`/`evidence_id`/`examiner`/`ab_password` support on `dry_run`/`run`, `validate_job` in `report`, `--tools` schema dump) with explicit `confirm_destructive` safety enforcement for destructive ADB and Fastboot operations.
-- **Native Win32 Desktop Console (`android2rust-win32`)**: Zero-GPU WinSafe `0.0.29` Win32 Common Controls GUI (ComCtl v6 + Per-Monitor DPI v2 manifest, Vista+ COM dialogs, `run_ui_thread` live stream relay, `MessageBox` destructive confirmation, Case Provenance fields, RAM-only `.ab` passphrase entry, editable Task Scheduler `/D` weekdays, and JSON/Markdown/Timeline report exports).
+- **Legacy Desktop Console (Retired)**: Initial zero-GPU Win32 Common Controls GUI (subsequently retired in favor of unified `android2rust-iced`).
 - **Cross-Platform Iced Desktop Console (`android2rust-iced`)**: Retained-mode Iced `0.14` (`wgpu` + `tiny-skia` CPU fallback) desktop console shipping across Linux, macOS, and Windows (`android2rust gui --iced`), featuring Light/Dark mode, full ADB/Fastboot/Forensic tabs, Case Provenance, `TransportId (-t)` support, `RunOfflineInspectionNow`, live stream, batch queue, run history, and modal overlays.
 - **CLI Suite & Packaging (`android2rust`)**: 12 CLI subcommands (`--password` on `dry-run`/`run`, `--case-id`/`--evidence-id`/`--examiner`, bounded `.a2r` reads, `mcp --tools`) with two-stage `Ctrl+C` cancellation, cross-platform GitHub Actions CI/Release workflows, and WinGet / Homebrew packaging manifests.
 

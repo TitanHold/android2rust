@@ -16,4 +16,4 @@ body:
     id: target
     attributes:
       label: Affected Surface(s)
-      description: e.g., Win32 GUI, Iced GUI, CLI, Forensics Inspector, MCP Server, `.a2r` / Report Exporter.
+      description: e.g., Iced GUI, CLI, Forensics Inspector, MCP Server, `.a2r` / Report Exporter.

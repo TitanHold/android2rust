@@ -1,12 +1,12 @@
-# `android2rust` — Pure-Rust Native Win32 & Cross-Platform Iced ADB/Fastboot GUI, Offline Forensics Workstation, CLI & MCP Server
+# `android2rust` — Pure-Rust Cross-Platform Iced ADB/Fastboot GUI, Offline Forensics Workstation, CLI & MCP Server
 
 Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/android2rust/**](https://guap.ca/android2rust/) • [**Project Wiki**](https://github.com/TitanHold/android2rust/wiki)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/android2rust/actions/workflows/ci.yml)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange.svg)](Cargo.toml)
-[![Architecture: 8 Crates](https://img.shields.io/badge/Workspace-8%20Crates-emerald.svg)](Cargo.toml)
-[![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/android2rust-win32)
+[![Architecture: 7 Crates](https://img.shields.io/badge/Workspace-7%20Crates-emerald.svg)](Cargo.toml)
+[![GUI: Iced 0.14 (tiny-skia)](https://img.shields.io/badge/GUI-Iced%200.14%20(tiny--skia)-cyan.svg)](crates/android2rust-iced)
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(13%20Tools)-purple.svg)](crates/android2rust-mcp)
 
 > [!WARNING]
@@ -21,14 +21,12 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 - **Initial v1 Alpha Release (`2026.12.20-b058`)**: [Android2Rust v1 Alpha (2026.12.20-b058)](https://github.com/TitanHold/android2rust/releases/tag/2026.12.20-b058) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
 
-| Native Win32 (`android2rust-win32.exe`) | Cross-Platform Iced 0.14 (`android2rust-iced`) |
-| :---: | :---: |
-| ![android2rust Win32 GUI](docs/screenshots/android2rust-win32.png) | ![android2rust Iced GUI](docs/screenshots/android2rust-iced.png) |
+| Cross-Platform Iced 0.14 (`android2rust-iced`) |
+| :---: |
+| ![android2rust Iced GUI](docs/screenshots/android2rust-iced.png) |
 <!-- GUAP-ALPHA-END -->
 
-**`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. It provides **two specialized pure-Rust GUIs** sharing the same core engine:
-1. **`android2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`android2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`tiny-skia` pure-Rust CPU renderer) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`android2rust gui --iced`).
+**`android2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional ADB/Fastboot command & recipe orchestrator, live device telemetry runner, **offline Android forensics & artifact inspector** (`.apk`, `.ab` backups, Android 12+ `ABX\0`, `adb bugreport` ZIPs, SQLite `.db`, `shared_prefs` XML, `logcat`/`getprop`), air-gapped HTML/JSON/Markdown/Timeline reporter, CLI, and **Model Context Protocol (MCP)** server. Its unified **`android2rust-iced`** (**Iced `0.14`**, `tiny-skia` pure-Rust CPU renderer) console targets **Windows** (`x86_64`) and **Linux** (`x86_64`) with zero GPU driver requirement—built for desktop workstations, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
 
 Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhead.
 
@@ -36,9 +34,9 @@ Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhea
 
 ## Comparison: `android2rust` vs. Legacy Workflows
 
-| Capability | `android2rust` (WinSafe + Iced) | Raw `adb` / `fastboot` CLI | Legacy Java/Electron GUIs | Ad-hoc Batch / Shell Scripts |
+| Capability | `android2rust` (Iced `0.14` `tiny-skia`) | Raw `adb` / `fastboot` CLI | Legacy Java/Electron GUIs | Ad-hoc Batch / Shell Scripts |
 | :--- | :--- | :--- | :--- | :--- |
-| **Windows Native & RDP Stability** | **Authentic Win32 (`winsafe`) — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | JVM / Chromium memory bloat | None |
+| **Zero-GPU & RDP Stability** | **Pure-Rust `tiny-skia` CPU renderer — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | JVM / Chromium memory bloat | None |
 | **Cross-Platform Parity** | **Unified Iced 0.14 UI on Windows and Linux (`tiny-skia` CPU renderer)** | Platform-Tools CLI | Often single-OS | `.bat` vs `.sh` split |
 | **Pure-Rust Offline Forensics** | **Hardened `#![forbid(unsafe_code)]` inspector: `.apk` (AXML security flags, `APK Sig Block 42` v2/v3/v3.1, Janus & Zip-Slip/mismatch checks), Android 12+ `ABX\0`, `bugreport` ZIPs, `.ab` PBKDF2/AES-256-CBC decryption, SQLite freelist + `-wal`/`-shm`/`-journal`, `shared_prefs` XML** | Requires external tools (`aapt2`, `abe.jar`, `sqlite3`, `abx2xml`) | None or external binaries | Manual pipelines |
 | **Bidirectional `.a2r` & CLI Parser** | **Paste any `adb` / `fastboot` command or import `.a2r` recipes back into GUI** | Manual CLI recall | Static button wrappers | None |
@@ -52,7 +50,7 @@ Zero Electron, zero WebView2, zero Node.js, and zero Java/Python runtime overhea
 
 ```text
 android2rust/
-├── Cargo.toml                         # Workspace root manifest (8 modular crates)
+├── Cargo.toml                         # Workspace root manifest (7 modular crates)
 ├── mcp.json                           # Standard MCP server client configuration
 ├── crates/
 │   ├── android2rust-core/             # Job schema, quoting, CLI & .a2r parser, validator, status decoder, pure-Rust APK/.ab/SQLite forensics, presets, profiles
@@ -61,19 +59,17 @@ android2rust/
 │   ├── android2rust-report/           # Self-contained offline HTML, JSON, and Markdown audit reports + guap-export adapter
 │   ├── android2rust-mcp/              # Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (`android2rust-mcp`, 13 tools)
 │   ├── android2rust-cli/              # Unified CLI (`android2rust`): presets, build, parse, decode, inspect, dry-run, run, profile, report, env, mtp, mcp, gui
-│   ├── android2rust-win32/            # Native zero-GPU Win32 desktop console on WinSafe 0.0.29 (`android2rust-win32`) + guap-gui-win32
 │   └── android2rust-iced/             # Cross-platform Iced 0.14 desktop console (`android2rust-iced` + Mobile Search view via guap-gui-iced)
 └── .github/workflows/                 # Cross-platform CI (`fmt`, `clippy`, `test`, `release`) and GitHub Release packaging
 ```
 
 ---
 
-## Dual Desktop Consoles (`android2rust-win32` & `android2rust-iced`)
+## Desktop Console (`android2rust-iced`)
 
-- **Default Launch**: Running `android2rust` with no arguments (or `android2rust gui`) launches **`android2rust-win32.exe`** on Windows and **`android2rust-iced`** on Linux.
-- **Cross-Platform Iced on Windows**: Run `android2rust-iced.exe` directly or invoke `android2rust gui --iced` to launch the matching Iced UI on Windows (supports `ICED_BACKEND=tiny-skia` for software rendering fallback).
+- **Default Launch**: Running `android2rust` with no arguments (or `android2rust gui` / `android2rust gui --iced`) launches **`android2rust-iced`** (`android2rust-iced.exe` on Windows) using `iced 0.14` (`tiny-skia` CPU software rendering).
 
-Both GUIs provide full feature parity across:
+The GUI provides full feature parity across:
 - **Designer & Diagnostics**: Job identity, 8 built-in presets (device triage, props fingerprint, 3rd-party package audit, APK install/grant, logcat crash snapshot, pull evidence, guarded fastboot flash preview, and offline forensic audit), bidirectional CLI importer, persistent `%APPDATA%\android2rust\profiles.json`, Windows Task Scheduler (`schtasks /Create`) generator, and real-time validation diagnostics.
 - **ADB & Packages**: `-s` serial / `-d` USB / `-e` emulator / `-t` transport ID targeting, `devices -l`, `getprop`, `pm list packages` filters (`-3`, `-s`, `-f`, `-i`, `-U`), `install` (`-r`, `-d`, `-g`, `--user`), `uninstall` (`-k`), `disable-user` / `enable`, `shell`, `dumpsys`, `sideload`, and `reboot` targets.
 - **Transfer, Backup & Logcat**: `adb pull` / `adb push` (`-a` preserve timestamps, `-z` compression), `adb backup` / `adb restore` (`-apk`, `-obb`, `-shared`, `-all`, `-system`), `bugreport`, and `logcat` (`-b` buffers, `-d`, `-c`, `-v` format, `-t` max lines, filter specs).
@@ -86,11 +82,11 @@ Both GUIs provide full feature parity across:
 ## Command-Line Interface (`android2rust`)
 
 ```powershell
-# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux)
+# Launch the cross-platform Iced Desktop GUI
 android2rust
 
-# Launch the cross-platform Iced GUI explicitly on Windows
-android2rust gui --iced
+# Or explicitly invoke the gui subcommand
+android2rust gui
 
 # List all 8 built-in presets
 android2rust presets
@@ -174,7 +170,6 @@ cargo build --workspace --release
 
 Compiled binaries are emitted to `target\release\`:
 - `android2rust.exe` (Unified CLI & GUI launcher)
-- `android2rust-win32.exe` (Native zero-GPU Win32 Desktop Console via WinSafe)
 - `android2rust-iced.exe` (Cross-platform Iced 0.14 Desktop Console)
 - `android2rust-mcp.exe` (Standalone `stdio` MCP server)
 
@@ -182,7 +177,7 @@ Compiled binaries are emitted to `target\release\`:
 
 Informed by public forensic-parser vulnerability disclosures (such as Signal's April 2021 analysis of commercial extraction tools), all untrusted parsing in `android2rust` is built defensively:
 
-- **`#![forbid(unsafe_code)]` Core & Tooling**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced` (`unsafe` isolated solely to the Windows Win32 windowing wrapper).
+- **`#![forbid(unsafe_code)]` Core & Tooling**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced` (`unsafe` isolated solely to the Windows WPD FFI crate `android2rust-wpd`).
 - **Streaming Dual Digests & Decompression-Bomb Caps**: Hashes arbitrarily large artifacts in `64 KiB` chunks for dual **SHA-256 + SHA-512** custody while capping in-memory artifact reads (`256 MiB`), `.ab` zlib inflation (`128 MiB`), `bugreport` text (`64 MiB`), and ZIP entry inflation (`32 MiB`).
 - **Tamper & Anomaly Detection**: Flags Zip-Slip (`..`), embedded `NUL` bytes, absolute/drive paths, Unicode BiDi spoofing (`U+202A..202E`, `U+2066..2069`), ZIP Local-vs-Central header mismatches, and Dalvik `dex\n` preambles (`Janus`).
 - **Modern Android DFIR**: Parses Android 12+ `ABX\0` binary XML, structured AXML manifest security flags (`debuggable`, `allowBackup`, `usesCleartextTraffic`, `testOnly`, `networkSecurityConfig`, exported component counts), `adb bugreport` ZIPs (`dumpstate`, `usagestats`, `package`, `account`, tombstones/ANRs), `APK Sig Block 42` schemes (`v2`, `v3`, `v3.1`, `SourceStamp-v1`/`v2`), lawful `.ab` PBKDF2-HMAC-SHA1 / AES-256-CBC decryption (`ab_password` skipped from serialization), SQLite `freelist_page_count` / `user_version` / `application_id` + companion `-wal`/`-shm`/`-journal` streams, case provenance (`--case-id`, `--evidence-id`, `--examiner`), CSV formula neutralization (CWE-1236), UTF-16 BOM log ingestion, and chronological CSV/JSONL timelines (`--timeline`).

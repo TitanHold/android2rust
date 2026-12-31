@@ -16,7 +16,7 @@ winget validate --manifest .\packaging\winget\manifests\t\TitanHold\android2rust
 wingetcreate submit .\packaging\winget\manifests\t\TitanHold\android2rust\0.1.0
 ```
 
-Installed portable command aliases: `android2rust`, `android2rust-win32`, `android2rust-iced`, `android2rust-mcp`.
+Installed portable command aliases: `android2rust`, `android2rust-iced`, `android2rust-mcp`.
 
 ## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 

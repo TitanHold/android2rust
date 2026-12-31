@@ -7,8 +7,6 @@ NestedInstallerType: portable
 NestedInstallerFiles:
   - RelativeFilePath: android2rust.exe
     PortableCommandAlias: android2rust
-  - RelativeFilePath: android2rust-win32.exe
-    PortableCommandAlias: android2rust-win32
   - RelativeFilePath: android2rust-iced.exe
     PortableCommandAlias: android2rust-iced
   - RelativeFilePath: android2rust-mcp.exe
