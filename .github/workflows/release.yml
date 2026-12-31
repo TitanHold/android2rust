@@ -99,7 +99,7 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
-      - name: Install cargo-deny (Linux)
+      - name: Install cargo-deny
         if: runner.os == 'Linux'
         uses: taiki-e/install-action@4a39058cbe4cba343b6542e029a11ebc3e723a58 # cargo-deny
 
@@ -107,8 +107,8 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo deny --locked check advisories bans licenses sources
 
-      - name: Run Workspace Tests
-        run: cargo test --workspace --locked
+      - name: Run Tests
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
 
       - name: Build Release Binaries (x86_64 Windows MSVC Stack + CFG + CET + Static CRT)
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -128,7 +128,6 @@ jobs:
           $dir = "target/$pkgName"
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/android2rust.exe" "$dir/"
-          Copy-Item "target/${{ matrix.target }}/release/android2rust-win32.exe" "$dir/"
           Copy-Item "target/${{ matrix.target }}/release/android2rust-iced.exe" "$dir/"
           Copy-Item "target/${{ matrix.target }}/release/android2rust-mcp.exe" "$dir/"
           Copy-Item "README.md" "$dir/"

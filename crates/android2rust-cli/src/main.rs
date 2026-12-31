@@ -48,7 +48,7 @@ fn install_signal_handler(cancel: CancelToken) {
     author = "Android2Rust Contributors",
     version,
     about = "100% pure-Rust ADB & Fastboot GUI launcher, offline Android forensics workstation, CLI orchestrator, and MCP server",
-    long_about = "Build, validate, import (.a2r / CLI), inspect (.apk / .ab / .db / XML), dry-run, execute, schedule, and audit Android Platform-Tools workflows in pure Rust.\n\nInvoke without arguments or run `android2rust gui` to launch the native desktop console (`android2rust-win32` on Windows, `android2rust-iced` on Linux or via `--iced`)."
+    long_about = "Build, validate, import (.a2r / CLI), inspect (.apk / .ab / .db / XML), dry-run, execute, schedule, and audit Android Platform-Tools workflows in pure Rust.\n\nInvoke without arguments or run `android2rust gui` to launch the cross-platform Iced desktop console (`android2rust-iced`)."
 )]
 pub struct Cli {
     /// Logging verbosity level (error, warn, info, debug, trace)
@@ -106,7 +106,7 @@ pub enum Commands {
     /// Search files across WPD/MTP devices or an offline directory fixture (alias for `mtp search`)
     #[command(name = "mobile-search")]
     MobileSearch(MobileSearchArgs),
-    /// Launch the desktop GUI (`android2rust-win32` on Windows, `android2rust-iced` on Linux or with `--iced`)
+    /// Launch the cross-platform Iced desktop GUI (`android2rust-iced`)
     Gui(GuiArgs),
 }
 
@@ -501,7 +501,7 @@ pub struct ReportArgs {
 
 #[derive(Args, Debug, Default)]
 pub struct GuiArgs {
-    /// Launch the cross-platform Iced GUI (`android2rust-iced`) on Windows instead of the WinSafe Win32 GUI
+    /// Compatibility flag (Iced is now the default GUI on all platforms)
     #[arg(long)]
     pub iced: bool,
 
@@ -724,15 +724,8 @@ fn launch_gui(args: &GuiArgs) -> Result<()> {
             .unwrap_or_else(|| PathBuf::from(bin_name))
     };
 
-    let candidate = if cfg!(windows) && !args.iced {
-        let win32_bin = resolve_candidate("android2rust-win32.exe");
-        let iced_bin = resolve_candidate("android2rust-iced.exe");
-        if win32_bin.is_file() || !iced_bin.is_file() {
-            win32_bin
-        } else {
-            iced_bin
-        }
-    } else if cfg!(windows) {
+    let _ = args.iced;
+    let candidate = if cfg!(windows) {
         resolve_candidate("android2rust-iced.exe")
     } else {
         resolve_candidate("android2rust-iced")

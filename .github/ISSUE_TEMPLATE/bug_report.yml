@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in the Win32 GUI, Iced GUI, CLI, Forensics Inspector, or MCP server
+description: Report a bug in the Iced GUI, CLI, Forensics Inspector, or MCP server
 title: "[Bug]: "
 labels: ["bug"]
 assignees: ["adpaolucci"]
@@ -9,7 +9,6 @@ body:
     attributes:
       label: Component / Binary
       options:
-        - android2rust-win32 (Native WinSafe Win32 GUI)
         - android2rust-iced (Cross-platform Iced GUI)
         - android2rust (CLI)
         - android2rust-mcp (MCP Server)
