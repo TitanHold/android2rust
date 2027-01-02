@@ -837,7 +837,10 @@ fn wrong_password_ab_backup_always_emits_password_warning_across_512_attempts() 
     let ab_path = tmp.path().join("stress.ab");
     std::fs::write(&ab_path, &ab_bytes).unwrap();
 
-    for i in 0..512u32 {
+    // Miri runs 8 iterations (~18s) to verify memory/UB safety within the 30m CI budget;
+    // native builds run all 512 attempts to cover >99.9% of 1/256 PKCS#7 padding collisions.
+    const ATTEMPTS: u32 = if cfg!(miri) { 8 } else { 512 };
+    for i in 0..ATTEMPTS {
         let wrong = format!("wrong-password-{i:04}");
         let opts = ForensicOptions {
             ab_password: Some(wrong.clone()),
