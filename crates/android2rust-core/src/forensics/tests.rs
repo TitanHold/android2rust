@@ -585,22 +585,14 @@ fn inspects_and_decrypts_password_protected_ab_backup() {
     enc.write_all(&tar).unwrap();
     let compressed_tar = enc.finish().unwrap();
 
-    let runtime_seed = format!(
-        "{}:{}:{}",
-        tmp.path().display(),
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
-    );
+    const DETERMINISTIC_SEED: &[u8] = b"android2rust-ab-crypto-deterministic-seed-v1";
     let mut pw_hasher = Sha256::new();
-    pw_hasher.update(runtime_seed.as_bytes());
+    pw_hasher.update(DETERMINISTIC_SEED);
     let pw_digest = encode_hex_lower(&pw_hasher.finalize());
     let good_pass = pw_digest[..24].to_string();
     let wrong_pass: String = good_pass.bytes().map(|b| if b == b'0' { '1' } else { '0' }).collect();
 
-    let ab_bytes = ab_crypto::encrypt_ab_v5_for_test(&compressed_tar, &good_pass, 100, runtime_seed.as_bytes());
+    let ab_bytes = ab_crypto::encrypt_ab_v5_for_test(&compressed_tar, &good_pass, 100, DETERMINISTIC_SEED);
     let ab_path = tmp.path().join("encrypted.ab");
     std::fs::write(&ab_path, &ab_bytes).unwrap();
 
@@ -826,5 +818,36 @@ fn parse_zip_central_directory_and_inspect_short_zip_do_not_panic() {
         std::fs::write(&p, bytes).unwrap();
         let rep = inspect_artifact(&p, &ForensicOptions::default()).unwrap();
         assert_eq!(rep.total_bytes, bytes.len() as u64);
+    }
+}
+
+#[test]
+fn wrong_password_ab_backup_always_emits_password_warning_across_512_attempts() {
+    let tmp = TempDir::new().unwrap();
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&[0u8; 1024]).unwrap();
+    let compressed_tar = enc.finish().unwrap();
+
+    const STRESS_SEED: &[u8] = b"android2rust-ab-crypto-512-wrong-pass-stress-v1";
+    let mut pw_hasher = Sha256::new();
+    pw_hasher.update(STRESS_SEED);
+    let good_pass = encode_hex_lower(&pw_hasher.finalize())[..24].to_string();
+
+    let ab_bytes = ab_crypto::encrypt_ab_v5_for_test(&compressed_tar, &good_pass, 1, STRESS_SEED);
+    let ab_path = tmp.path().join("stress.ab");
+    std::fs::write(&ab_path, &ab_bytes).unwrap();
+
+    for i in 0..512u32 {
+        let wrong = format!("wrong-password-{i:04}");
+        let opts = ForensicOptions {
+            ab_password: Some(wrong.clone()),
+            ..Default::default()
+        };
+        let rep = inspect_artifact(&ab_path, &opts).unwrap();
+        assert!(
+            rep.warnings.iter().any(|w| w.contains("password")),
+            "attempt {i} ({wrong}) lacked 'password' warning: {:?}",
+            rep.warnings
+        );
     }
 }
