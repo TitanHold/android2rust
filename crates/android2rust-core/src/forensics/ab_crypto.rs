@@ -134,35 +134,39 @@ fn try_unwrap_master_key_blob(
         .map_err(|_| "Incorrect .ab backup password (master key blob decryption failed).".to_string())?;
 
     let mut cur = 0usize;
-    let iv_len = usize::from(*plain_blob.get(cur).ok_or("Malformed .ab master key blob.")?);
+    let iv_len = usize::from(
+        *plain_blob
+            .get(cur)
+            .ok_or("Malformed .ab master key blob (wrong password or corrupt header).")?,
+    );
     cur += 1;
     let master_iv = plain_blob
         .get(cur..cur.saturating_add(iv_len))
-        .ok_or("Truncated master IV inside .ab master key blob.")?
+        .ok_or("Truncated master IV inside .ab master key blob (wrong password or corrupt header).")?
         .to_vec();
     cur += iv_len;
 
     let mk_len = usize::from(
         *plain_blob
             .get(cur)
-            .ok_or("Truncated master key length inside .ab blob.")?,
+            .ok_or("Truncated master key length inside .ab blob (wrong password or corrupt header).")?,
     );
     cur += 1;
     let master_key = plain_blob
         .get(cur..cur.saturating_add(mk_len))
-        .ok_or("Truncated master key inside .ab master key blob.")?
+        .ok_or("Truncated master key inside .ab master key blob (wrong password or corrupt header).")?
         .to_vec();
     cur += mk_len;
 
     let ck_len = usize::from(
         *plain_blob
             .get(cur)
-            .ok_or("Truncated checksum length inside .ab blob.")?,
+            .ok_or("Truncated checksum length inside .ab blob (wrong password or corrupt header).")?,
     );
     cur += 1;
     let expected_checksum = plain_blob
         .get(cur..cur.saturating_add(ck_len))
-        .ok_or("Truncated checksum inside .ab master key blob.")?;
+        .ok_or("Truncated checksum inside .ab master key blob (wrong password or corrupt header).")?;
 
     let utf8_aosp = encode_aosp_utf8_byte_chars(&master_key);
     let ck_aosp_utf8 = pbkdf2_hmac_array::<Sha1, 32>(&utf8_aosp, &hdr.checksum_salt, hdr.rounds);
